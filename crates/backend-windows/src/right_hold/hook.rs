@@ -1,381 +1,117 @@
-//! The low-level mouse hook. Its callback only decides and posts: Windows
-//! silently removes a hook that is too slow. Actions are carried out from the
-//! thread's message loop.
+//! Hook decisions shared by the Windows adapter and headless tests.
 
-use std::cell::RefCell;
-use std::mem::{size_of, zeroed};
-use std::ptr::{null, null_mut};
-use std::sync::mpsc::{channel, Sender};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+#[allow(unsafe_code)]
+#[path = "hook_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{bring_to_front, install, Hook};
 
-use clipmonger_platform::types::PlatformHandle;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
-    MOUSE_EVENT_FLAGS, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, FindWindowExW, GetAncestor, GetCursorPos, GetMessageW, GetSystemMetrics,
-    IsWindowVisible, KillTimer, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-    UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, HC_ACTION, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PM_REMOVE, SM_CXDRAG, SM_CXVIRTUALSCREEN, SM_CYDRAG, SM_CYVIRTUALSCREEN,
-    SM_SWAPBUTTON, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SYSTEM_METRICS_INDEX, WH_MOUSE_LL, WM_APP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
-    XBUTTON2,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MSLLHOOKSTRUCT, XBUTTON1, XBUTTON2};
 
-use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
-use super::reach::{IntegritySource, Reach};
+use std::time::Instant;
+
+use super::machine::{absolute, physical, Action, Button, Point, ReplayKind, Step};
 use super::shutdown::{Message, Read};
-use super::{Core, Desktop, Event, Fronted, Held};
-use crate::window_rect::SHELL_CLASSES;
-
-/// Marks the events the hook thread injects ("RHLD").
-const TAG: usize = 0x5248_4C44;
-const WM_RUN: u32 = WM_APP + 1;
-const WM_STOP: u32 = WM_APP + 2;
-
-thread_local! {
-    /// Owned by the hook thread; the callback runs on that thread too.
-    static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
-    static REACH: RefCell<Reach> = const { RefCell::new(Reach::new(None)) };
-}
-
-/// `None` when the state is busy or gone: the callback must never panic.
-fn with_core<T>(f: impl FnOnce(&mut Core) -> T) -> Option<T> {
-    CORE.try_with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
-        .ok()
-        .flatten()
-}
-
-/// Dropping the hook hands back a pending press and waits for replay delivery
-/// or a consumed hold's release, within the shutdown limits.
-pub struct Hook {
-    id: u32,
-    thread: Option<JoinHandle<()>>,
-}
-
-/// `events` runs on the hook thread and must only hand the event on.
-///
-/// # Errors
-///
-/// The class of the failure: `refused` by Windows, or no `thread`.
-pub fn install(
-    delay: Duration,
-    events: impl Fn(Event) + Send + 'static,
-) -> Result<Hook, &'static str> {
-    let delay = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
-    let (ready, started) = channel();
-    let thread = thread::Builder::new()
-        .name("right-hold".into())
-        .spawn(move || run(delay, &events, &ready))
-        .map_err(|_| "thread")?;
-    match started.recv() {
-        Ok(Ok(id)) => Ok(Hook {
-            id,
-            thread: Some(thread),
-        }),
-        Ok(Err(class)) => {
-            let _ = thread.join();
-            Err(class)
-        }
-        Err(_) => Err("thread"),
-    }
-}
-
-/// The desktop and the taskbars are left alone: they are no program to open
-/// over.
-#[must_use]
-pub fn bring_to_front(window: i64) -> Fronted {
-    let class = crate::sys::window_class(&PlatformHandle::WinHwnd(window));
-    if SHELL_CLASSES.contains(&class.as_str()) {
-        return Fronted::Shell;
-    }
-    if crate::sys::activate_window(window as HWND) {
-        Fronted::InFront
-    } else {
-        Fronted::Refused
-    }
-}
-
-impl Drop for Hook {
-    fn drop(&mut self) {
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        // SAFETY: posting plain integers.
-        let posted =
-            !thread.is_finished() && unsafe { PostThreadMessageW(self.id, WM_STOP, 0, 0) } != 0;
-        // Without the message the thread would never end.
-        if posted || thread.is_finished() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn metric(index: SYSTEM_METRICS_INDEX) -> i32 {
-    // SAFETY: takes an integer, returns an integer.
-    unsafe { GetSystemMetrics(index) }
-}
-
-fn message(msg: &MSG) -> Read {
-    Read::Message(match msg.message {
-        WM_STOP => Message::Stop,
-        WM_TIMER => Message::Timer(msg.wParam),
-        _ => Message::Run,
-    })
-}
-
-fn read_message(msg: &mut MSG, polling: bool, events: &impl Fn(Event)) -> Message {
-    super::shutdown::pump(
-        polling,
-        msg,
-        |msg| {
-            // SAFETY: `msg` is writable. The hook callback runs inside this call.
-            match unsafe { GetMessageW(msg, null_mut(), 0, 0) } {
-                0 => Read::End,
-                n if n < 0 => Read::Failed,
-                _ => message(msg),
-            }
-        },
-        |msg| {
-            // SAFETY: `msg` is writable. Peek also dispatches hook callbacks,
-            // even when there is no posted message to retrieve.
-            if unsafe { PeekMessageW(msg, null_mut(), 0, 0, PM_REMOVE) } == 0 {
-                Read::Empty
-            } else {
-                message(msg)
-            }
-        },
-        || thread::sleep(Duration::from_millis(1)),
-        events,
-    )
-}
-
-fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
-    crate::pointer::init_thread();
-    // SAFETY: MSG is plain data, valid when zeroed.
-    let mut msg: MSG = unsafe { zeroed() };
-    // SAFETY: `msg` is writable; this creates the thread's queue.
-    unsafe { PeekMessageW(&raw mut msg, null_mut(), 0, 0, PM_NOREMOVE) };
-    // SAFETY: no arguments.
-    let thread = unsafe { GetCurrentThreadId() };
-    let drag = Point {
-        x: metric(SM_CXDRAG),
-        y: metric(SM_CYDRAG),
-    };
-    REACH.with(|cell| {
-        *cell.borrow_mut() = Reach::new(crate::sys::current_process_integrity_level());
-    });
-    CORE.with(|cell| *cell.borrow_mut() = Some(Core::new(drag)));
-    // SAFETY: a null name asks for this program's own module.
-    let module = unsafe { GetModuleHandleW(null()) };
-    // SAFETY: `callback` has the hook signature and lives as long as the program.
-    let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(callback), module, 0) };
-    if hook.is_null() {
-        let _ = ready.send(Err("refused"));
-        return;
-    }
-    let _ = ready.send(Ok(thread));
-    with_core(Core::ready);
-
-    // The running delay: timer id and press number.
-    let mut timer: Option<(usize, u64)> = None;
-    let mut stopping: Option<Instant> = None;
-    let mut replay_reports = ReplayReports::default();
-    loop {
-        // Await receipts through the same bounded, nonblocking pump used for
-        // shutdown. A dropped replay produces no message to wake GetMessage.
-        let polling =
-            stopping.is_some() || with_core(|core| core.replay_waiting()).unwrap_or(false);
-        match read_message(&mut msg, polling, events) {
-            Message::Timer(elapsed_id) => {
-                if let Some((id, press)) = timer {
-                    if elapsed_id == id {
-                        kill(&mut timer);
-                        with_core(|core| core.delay_elapsed(press));
-                    }
-                }
-            }
-            Message::Stop => {
-                stopping.get_or_insert_with(Instant::now);
-                with_core(|core| core.stop_on(&Screen));
-            }
-            Message::Run => {}
-        }
-        // Injected input reaches the hook later through this thread's message
-        // loop, after SendInput returns (LowLevelMouseProc delivery).
-        while let Some((action, window)) =
-            with_core(|core| core.next_action().map(|a| (a, core.window()))).flatten()
-        {
-            match action {
-                Action::StartDelay(press) => {
-                    kill(&mut timer);
-                    // SAFETY: a thread timer without a callback.
-                    let id = unsafe { SetTimer(null_mut(), 0, delay, None) };
-                    if id == 0 {
-                        events(Event::Failed {
-                            operation: "delay",
-                            class: "failed",
-                        });
-                    }
-                    timer = Some((id, press));
-                }
-                Action::CancelDelay => kill(&mut timer),
-                Action::Replay(kind, steps) => {
-                    run_replay(
-                        kind,
-                        &steps,
-                        stopping.is_some(),
-                        &mut replay_reports,
-                        events,
-                    );
-                }
-                Action::Open(at) => {
-                    // This process then has the last input, so it may set the
-                    // foreground window. A blocked one shows up there.
-                    inject(&[mouse_input(0, 0, 0, MOUSEEVENTF_MOVE, TAG)]);
-                    events(Event::Held(Held {
-                        x: at.x,
-                        y: at.y,
-                        window,
-                    }));
-                }
-                Action::ReleaseSwallowed => {}
-            }
-        }
-        let unseen = with_core(|core| core.expire_replays(Instant::now())).unwrap_or_default();
-        if unseen > 0 {
-            events(Event::ReplayUnseen { count: unseen });
-        }
-        if let Some(started) = stopping {
-            if with_core(|core| core.shutdown_ready(started.elapsed())).unwrap_or(true) {
-                break;
-            }
-        }
-    }
-    let unseen = with_core(Core::finish_replays).unwrap_or_default();
-    if unseen > 0 {
-        events(Event::ReplayUnseen { count: unseen });
-    }
-    kill(&mut timer);
-    // SAFETY: the hook installed above, removed once.
-    if unsafe { UnhookWindowsHookEx(hook) } == 0 {
-        // Windows had already removed it.
-        events(Event::Failed {
-            operation: "remove",
-            class: "not_installed",
-        });
-    }
-}
+use super::{Core, Desktop, Event, Held, ReplayProgress};
 
 #[derive(Default)]
-struct ReplayReports {
+pub(super) struct ReplayReports {
     stopped: bool,
     refused: bool,
 }
 
-fn run_replay(
-    kind: ReplayKind,
-    steps: &[Step],
-    stopping: bool,
-    reported: &mut ReplayReports,
-    events: &impl Fn(Event),
-) {
-    if stopping
-        && with_core(|core| core.reject_unreachable_replay(&Screen, kind, steps)).unwrap_or(true)
-    {
-        if !reported.stopped {
-            reported.stopped = true;
-            events(Event::ReplayBlocked { count: steps.len() });
+impl ReplayReports {
+    pub fn run(
+        &mut self,
+        stopping: bool,
+        count: usize,
+        reject: impl FnOnce() -> bool,
+        send: impl FnOnce() -> bool,
+        events: &impl Fn(Event),
+    ) {
+        if stopping && reject() {
+            if !self.stopped {
+                self.stopped = true;
+                events(Event::ReplayBlocked { count });
+            }
+        } else if !send() && !self.refused {
+            self.refused = true;
+            events(Event::Failed {
+                operation: "replay",
+                class: "blocked",
+            });
         }
-    } else if !send(kind, steps) && !reported.refused {
-        reported.refused = true;
-        events(Event::Failed {
-            operation: "replay",
-            class: "blocked",
-        });
+    }
+
+    pub fn expire(core: &mut Core, now: Instant, events: &impl Fn(Event)) {
+        let count = core.expire_replays(now);
+        if count > 0 {
+            events(Event::ReplayUnseen { count });
+        }
+    }
+
+    pub fn finish(core: &mut Core, events: &impl Fn(Event)) {
+        let count = core.finish_replays();
+        if count > 0 {
+            events(Event::ReplayUnseen { count });
+        }
     }
 }
 
-fn kill(timer: &mut Option<(usize, u64)>) {
-    if let Some((id, _)) = timer.take() {
-        // SAFETY: a timer of the calling thread.
-        unsafe { KillTimer(null_mut(), id) };
+/// The receipt exists before encoding/injecting input, including reentrant callbacks.
+pub(super) fn send(
+    steps: &[Step],
+    swapped: bool,
+    bounds: (Point, Point),
+    progress: impl FnMut(ReplayProgress),
+    tag: impl FnOnce() -> usize,
+    inject: impl FnOnce(&[MOUSEINPUT]) -> usize,
+) -> bool {
+    super::replay(steps.len(), progress, || {
+        let tag = tag();
+        let inputs: Vec<MOUSEINPUT> = steps
+            .iter()
+            .copied()
+            .map(|step| input(step, swapped, tag, bounds))
+            .collect();
+        inject(&inputs)
+    })
+}
+
+pub(super) fn injected(core: &mut Core, event: &MSLLHOOKSTRUCT) -> bool {
+    core.injected_tag(event.dwExtraInfo)
+}
+
+pub(super) fn mouse_input(
+    dx: i32,
+    dy: i32,
+    data: u32,
+    flags: MOUSE_EVENT_FLAGS,
+    tag: usize,
+) -> MOUSEINPUT {
+    MOUSEINPUT {
+        dx,
+        dy,
+        mouseData: data,
+        dwFlags: flags,
+        time: 0,
+        dwExtraInfo: tag,
     }
 }
 
-fn pointer() -> Option<Point> {
-    let mut at = POINT { x: 0, y: 0 };
-    // SAFETY: `at` is writable.
-    (unsafe { GetCursorPos(&raw mut at) } != 0).then_some(Point { x: at.x, y: at.y })
-}
-
-/// Injects the steps as one batch, which other input cannot split, each at the
-/// point where it happened.
-fn send(kind: ReplayKind, steps: &[Step]) -> bool {
-    let swapped = metric(SM_SWAPBUTTON) != 0;
-    let placed = place(steps, pointer());
-    super::replay(
-        placed.len(),
-        |progress| {
-            with_core(|core| core.replay_progress(kind, &placed, progress));
-        },
-        || {
-            let Some(tag) = with_core(|core| core.replay_tag()) else {
-                return 0;
-            };
-            let inputs: Vec<INPUT> = placed
-                .iter()
-                .copied()
-                .map(|step| input(step, swapped, tag))
-                .collect();
-            inject(&inputs)
-        },
-    )
-}
-
-fn inject(inputs: &[INPUT]) -> usize {
-    let (Ok(count), Ok(size)) = (
-        u32::try_from(inputs.len()),
-        i32::try_from(size_of::<INPUT>()),
-    ) else {
-        return 0;
-    };
-    // SAFETY: `inputs` holds `count` initialised elements of the size given.
-    let sent = unsafe { SendInput(count, inputs.as_ptr(), size) };
-    usize::try_from(sent).unwrap_or_default()
-}
-
-fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS, tag: usize) -> INPUT {
-    INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx,
-                dy,
-                mouseData: data,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: tag,
-            },
-        },
-    }
-}
-
-fn input(step: Step, swapped: bool, tag: usize) -> INPUT {
+fn input(step: Step, swapped: bool, tag: usize, bounds: (Point, Point)) -> MOUSEINPUT {
     let (mut dx, mut dy, mut data) = (0, 0, 0u32);
     let flags = match step {
         Step::MoveTo(to) => {
-            dx = absolute(to.x - metric(SM_XVIRTUALSCREEN), metric(SM_CXVIRTUALSCREEN));
-            dy = absolute(to.y - metric(SM_YVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN));
+            dx = absolute(to.x - bounds.0.x, bounds.1.x);
+            dy = absolute(to.y - bounds.0.y, bounds.1.y);
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
         }
         Step::Down(button) | Step::Up(button) => {
@@ -411,145 +147,480 @@ fn input(step: Step, swapped: bool, tag: usize) -> INPUT {
     mouse_input(dx, dy, data, flags, tag)
 }
 
-fn decode(message: u32, data: u32) -> Option<Input> {
-    // The high word of a u32 always fits.
-    let high = u16::try_from(data >> 16).unwrap_or_default();
-    let side = if high == XBUTTON1 {
-        Button::X1
-    } else {
-        Button::X2
-    };
-    Some(match message {
-        WM_MOUSEMOVE => Input::Move,
-        WM_LBUTTONDOWN => Input::Down(Button::Left),
-        WM_LBUTTONUP => Input::Up(Button::Left),
-        WM_RBUTTONDOWN => Input::Down(Button::Right),
-        WM_RBUTTONUP => Input::Up(Button::Right),
-        WM_MBUTTONDOWN => Input::Down(Button::Middle),
-        WM_MBUTTONUP => Input::Up(Button::Middle),
-        WM_XBUTTONDOWN => Input::Down(side),
-        WM_XBUTTONUP => Input::Up(side),
-        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => Input::Wheel {
-            horizontal: message == WM_MOUSEHWHEEL,
-            delta: high.cast_signed(),
-        },
-        _ => return None,
-    })
+/// Outstanding receipts must wake the loop even if no posted message arrives.
+pub(super) fn pump<T>(
+    polling: (bool, bool),
+    context: &mut T,
+    wait: impl FnOnce(&mut T) -> Read,
+    poll: impl FnOnce(&mut T) -> Read,
+    idle: impl FnOnce(),
+    events: &impl Fn(Event),
+) -> Message {
+    super::shutdown::pump(polling.0 || polling.1, context, wait, poll, idle, events)
 }
 
-struct WindowsIntegrity;
+/// The loop owns decisions and receipt lifecycle; the adapter supplies only OS operations.
+pub(super) trait Runtime {
+    type Screen: Desktop;
 
-impl IntegritySource for WindowsIntegrity {
-    fn foreground(&self) -> Option<i64> {
-        crate::sys::foreground_hwnd().map(|window| window as i64)
-    }
-
-    fn process_id(&self, window: i64) -> Option<u32> {
-        crate::sys::window_pid(window as HWND)
-    }
-
-    fn level(&self, pid: u32) -> Option<u32> {
-        crate::sys::process_integrity_level(pid)
-    }
+    fn core<T>(&self, f: impl FnOnce(&mut Core) -> T) -> Option<T>;
+    fn desktop(&self) -> &Self::Screen;
+    fn read(&self, polling: (bool, bool), events: &impl Fn(Event)) -> Message;
+    fn now(&self) -> Instant;
+    fn start_delay(&self, delay: u32) -> usize;
+    fn cancel_delay(&self, id: usize);
+    fn elapsed(&self, press: u64);
+    fn send(&self, kind: ReplayKind, steps: &[Step]) -> bool;
+    fn grant_foreground(&self);
 }
 
-struct Screen;
-
-impl Desktop for Screen {
-    fn popup_open(&self) -> bool {
-        let class: Vec<u16> = clipmonger_core::POPUP_WINDOW_CLASS
-            .encode_utf16()
-            .chain([0])
-            .collect();
-        let mut window = null_mut();
-        loop {
-            // SAFETY: the class is NUL-terminated; without a title no window is asked.
-            window = unsafe { FindWindowExW(null_mut(), window, class.as_ptr(), null()) };
-            if window.is_null() {
-                return false;
+pub(super) fn drive(delay: u32, runtime: &impl Runtime, events: &impl Fn(Event)) {
+    let mut timer = None;
+    let mut stopping = None;
+    let mut reports = ReplayReports::default();
+    loop {
+        let waiting = runtime.core(|core| core.replay_waiting()).unwrap_or(false);
+        match runtime.read((stopping.is_some(), waiting), events) {
+            Message::Timer(elapsed_id) => {
+                if let Some((id, press)) = timer {
+                    if elapsed_id == id {
+                        cancel_delay(runtime, &mut timer);
+                        runtime.elapsed(press);
+                    }
+                }
             }
-            // SAFETY: a plain query; a window that is gone answers with 0.
-            if unsafe { IsWindowVisible(window) } != 0 {
-                return true;
+            Message::Stop => {
+                stopping.get_or_insert_with(|| runtime.now());
+                runtime.core(|core| core.stop_on(runtime.desktop()));
+            }
+            Message::Run => {}
+        }
+        actions(
+            runtime,
+            delay,
+            &mut timer,
+            stopping.is_some(),
+            &mut reports,
+            events,
+        );
+        runtime.core(|core| ReplayReports::expire(core, runtime.now(), events));
+        if let Some(started) = stopping {
+            let elapsed = runtime.now().saturating_duration_since(started);
+            if runtime
+                .core(|core| core.shutdown_ready(elapsed))
+                .unwrap_or(true)
+            {
+                break;
+            }
+        }
+    }
+    runtime.core(|core| ReplayReports::finish(core, events));
+    cancel_delay(runtime, &mut timer);
+}
+
+fn cancel_delay(runtime: &impl Runtime, timer: &mut Option<(usize, u64)>) {
+    if let Some((id, _)) = timer.take() {
+        runtime.cancel_delay(id);
+    }
+}
+
+fn actions(
+    runtime: &impl Runtime,
+    delay: u32,
+    timer: &mut Option<(usize, u64)>,
+    stopping: bool,
+    reports: &mut ReplayReports,
+    events: &impl Fn(Event),
+) {
+    while let Some((action, window)) = runtime
+        .core(|core| core.next_action().map(|action| (action, core.window())))
+        .flatten()
+    {
+        match action {
+            Action::StartDelay(press) => {
+                cancel_delay(runtime, timer);
+                let id = runtime.start_delay(delay);
+                if id == 0 {
+                    events(Event::Failed {
+                        operation: "delay",
+                        class: "failed",
+                    });
+                }
+                *timer = Some((id, press));
+            }
+            Action::CancelDelay => cancel_delay(runtime, timer),
+            Action::Replay(kind, steps) => reports.run(
+                stopping,
+                steps.len(),
+                || {
+                    runtime
+                        .core(|core| {
+                            core.reject_unreachable_replay(runtime.desktop(), kind, &steps)
+                        })
+                        .unwrap_or(true)
+                },
+                || runtime.send(kind, &steps),
+                events,
+            ),
+            Action::Open(at) => {
+                runtime.grant_foreground();
+                events(Event::Held(Held {
+                    x: at.x,
+                    y: at.y,
+                    window,
+                }));
+            }
+            Action::ReleaseSwallowed => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::right_hold::machine::{Point, ReplayKind};
+
+    #[test]
+    fn stop_rejection_reports_once_and_never_sends_but_running_replays_do() {
+        let mut reports = ReplayReports::default();
+        let events = RefCell::new(Vec::new());
+        let report = |event| events.borrow_mut().push(event);
+        // Running replays still try SendInput, even when focus is unreachable.
+        reports.run(
+            false,
+            2,
+            || panic!("only stop checks reach"),
+            || true,
+            &report,
+        );
+        for count in [2, 4] {
+            reports.run(
+                true,
+                count,
+                || true,
+                || panic!("blocked batch must not inject"),
+                &report,
+            );
+        }
+        assert_eq!(*events.borrow(), [Event::ReplayBlocked { count: 2 }]);
+        reports.run(true, 1, || false, || true, &report);
+        assert_eq!(events.borrow().len(), 1);
+    }
+
+    #[test]
+    fn blocked_stop_reports_only_once() {
+        let mut reports = ReplayReports::default();
+        let events = RefCell::new(Vec::new());
+        for count in [2, 4] {
+            reports.run(true, count, || true, || panic!("must reject"), &|event| {
+                events.borrow_mut().push(event);
+            });
+        }
+        assert_eq!(*events.borrow(), [Event::ReplayBlocked { count: 2 }]);
+    }
+
+    #[test]
+    fn every_input_kind_carries_the_batch_tag() {
+        let bounds = (Point::default(), Point { x: 1920, y: 1080 });
+        let mut steps = vec![
+            Step::MoveTo(Point::default()),
+            Step::Wheel {
+                horizontal: false,
+                delta: -120,
+            },
+            Step::Wheel {
+                horizontal: true,
+                delta: 120,
+            },
+        ];
+        for button in [
+            Button::Left,
+            Button::Right,
+            Button::Middle,
+            Button::X1,
+            Button::X2,
+        ] {
+            steps.extend([Step::Down(button), Step::Up(button)]);
+        }
+        for swapped in [false, true] {
+            for step in &steps {
+                assert_eq!(input(*step, swapped, 12345, bounds).dwExtraInfo, 12345);
             }
         }
     }
 
-    fn full_screen_in_front(&self) -> bool {
-        crate::pointer::front_covers_monitor()
+    #[test]
+    fn batches_encode_their_receipt_tag_and_callbacks_acknowledge_only_that_batch() {
+        let core = RefCell::new(Core::new(Point::default()));
+        core.borrow_mut().expect_replay(1);
+        let old = core.borrow().replay_tag();
+        let steps = [Step::MoveTo(Point::default()); 2];
+        assert!(send(
+            &steps,
+            false,
+            (Point::default(), Point { x: 1920, y: 1080 }),
+            |progress| core
+                .borrow_mut()
+                .replay_progress(ReplayKind::Queued, &steps, progress),
+            || core.borrow().replay_tag(),
+            |inputs| {
+                let tag = core.borrow().replay_tag();
+                assert_ne!(tag, old);
+                assert!(inputs.iter().all(|encoded| encoded.dwExtraInfo == tag));
+                // A foreign injection and a late old callback cannot finish this batch.
+                assert!(!core.borrow_mut().injected_tag(0));
+                assert!(!core.borrow_mut().injected_tag(old));
+                assert_eq!(core.borrow().unseen_replay(), 2);
+                for encoded in inputs {
+                    let event = MSLLHOOKSTRUCT {
+                        pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+                        mouseData: 0,
+                        flags: 1,
+                        time: 0,
+                        dwExtraInfo: encoded.dwExtraInfo,
+                    };
+                    assert!(!injected(&mut core.borrow_mut(), &event));
+                }
+                assert_eq!(core.borrow().unseen_replay(), 0);
+                inputs.len()
+            }
+        ));
+        assert!(!core.borrow().replay_waiting());
     }
 
-    fn window_at(&self, at: Point) -> Option<(i64, bool)> {
-        // SAFETY: a plain query; null where there is no window.
-        let child = unsafe { WindowFromPoint(POINT { x: at.x, y: at.y }) };
-        // SAFETY: a null or stale window gives null.
-        let window = unsafe { GetAncestor(child, GA_ROOT) };
-        (!window.is_null()).then(|| (window as i64, crate::pointer::is_ours(window)))
-    }
-
-    fn window_out_of_reach(&self, window: i64) -> bool {
-        REACH.with(|cell| {
-            cell.borrow()
-                .pointer_out_of_reach(&WindowsIntegrity, window)
-        })
-    }
-
-    fn foreground_out_of_reach(&self) -> bool {
-        REACH.with(|cell| cell.borrow_mut().foreground_out_of_reach(&WindowsIntegrity))
-    }
-
-    fn swapped(&self) -> bool {
-        metric(SM_SWAPBUTTON) != 0
-    }
-
-    fn button_down(&self, button: Button) -> bool {
-        // The virtual-key codes, which name physical buttons here.
-        let key = match button {
-            Button::Left => VK_LBUTTON,
-            Button::Right => VK_RBUTTON,
-            Button::Middle => VK_MBUTTON,
-            Button::X1 => VK_XBUTTON1,
-            Button::X2 => VK_XBUTTON2,
-        };
-        // SAFETY: a virtual-key code.
-        unsafe { GetAsyncKeyState(i32::from(key)) < 0 }
-    }
-}
-
-/// Returns whether to swallow.
-fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
-    // Our own replays are counted, and all injected input passes.
-    if event.dwExtraInfo == TAG || event.flags & LLMHF_INJECTED != 0 {
-        return with_core(|core| core.injected_tag(event.dwExtraInfo)).unwrap_or(false);
-    }
-    let Some(input) = decode(message, event.mouseData) else {
-        return false;
-    };
-    let at = Point {
-        x: event.pt.x,
-        y: event.pt.y,
-    };
-    with_core(|core| {
-        let queued = core.has_pending();
-        let swallow = core.mouse_on(&Screen, input, at);
-        if !queued && core.has_pending() {
-            // SAFETY: posting plain integers to our own thread.
-            unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_RUN, 0, 0) };
+    #[test]
+    fn lost_replay_polls_and_warns_without_any_posted_message() {
+        let mut core = Core::new(Point::default());
+        let now = Instant::now();
+        core.replays.expect(2, now);
+        let events = RefCell::new(Vec::new());
+        let idle = Cell::new(0);
+        for elapsed in [Duration::ZERO, super::super::shutdown::REPLAY_WAIT] {
+            assert_eq!(
+                pump(
+                    (false, core.replay_waiting()),
+                    &mut core,
+                    |_| panic!("a lost replay never posts a message"),
+                    |_| Read::Empty,
+                    || idle.set(idle.get() + 1),
+                    &|event| {
+                        events.borrow_mut().push(event);
+                    }
+                ),
+                Message::Run
+            );
+            ReplayReports::expire(&mut core, now + elapsed, &|event| {
+                events.borrow_mut().push(event);
+            });
         }
-        swallow
-    })
-    .unwrap_or(false)
-}
+        assert_eq!(idle.get(), 2);
+        assert_eq!(*events.borrow(), [Event::ReplayUnseen { count: 2 }]);
+        assert!(!core.replay_waiting());
+        ReplayReports::expire(&mut core, now + Duration::from_secs(2), &|event| {
+            events.borrow_mut().push(event);
+        });
+        assert_eq!(events.borrow().len(), 1);
+        // With no receipts and no stop, blocking is appropriate again.
+        assert_eq!(
+            pump(
+                (false, false),
+                &mut (),
+                |()| Read::Message(Message::Timer(7)),
+                |()| panic!("no need to poll"),
+                || {},
+                &|_| {}
+            ),
+            Message::Timer(7)
+        );
+    }
 
-unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if u32::try_from(code) == Ok(HC_ACTION) {
-        // SAFETY: for HC_ACTION the system passes a valid MSLLHOOKSTRUCT that outlives
-        // this call.
-        let event = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-        if u32::try_from(wparam).is_ok_and(|message| handle(message, event)) {
-            return 1;
+    #[test]
+    fn hook_removal_warns_for_remaining_receipts_once_and_drains_them() {
+        let mut core = Core::new(Point::default());
+        core.expect_replay(3);
+        let old = core.replay_tag();
+        core.expect_replay(2);
+        core.injected_tag(old);
+        let events = RefCell::new(Vec::new());
+        ReplayReports::finish(&mut core, &|event| events.borrow_mut().push(event));
+        ReplayReports::finish(&mut core, &|event| events.borrow_mut().push(event));
+        assert_eq!(*events.borrow(), [Event::ReplayUnseen { count: 4 }]);
+        assert!(!core.replay_waiting());
+    }
+    struct Screen(Cell<bool>);
+
+    impl Desktop for Screen {
+        fn popup_open(&self) -> bool {
+            false
+        }
+        fn full_screen_in_front(&self) -> bool {
+            false
+        }
+        fn window_at(&self, _: Point) -> Option<(i64, bool)> {
+            Some((7, false))
+        }
+        fn window_out_of_reach(&self, _: i64) -> bool {
+            false
+        }
+        fn foreground_out_of_reach(&self) -> bool {
+            self.0.get()
+        }
+        fn swapped(&self) -> bool {
+            false
+        }
+        fn button_down(&self, _: Button) -> bool {
+            false
         }
     }
-    // SAFETY: passes on the arguments as received.
-    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+
+    struct Harness {
+        core: RefCell<Core>,
+        screen: Screen,
+        base: Instant,
+        now: Cell<Instant>,
+        advance: Duration,
+        send_after: Duration,
+        release_on_poll: bool,
+        reads: RefCell<Vec<(bool, bool)>>,
+        sends: Cell<usize>,
+        cancelled: RefCell<Vec<usize>>,
+    }
+
+    impl Harness {
+        fn new(base: Instant, advance: Duration) -> Self {
+            let mut core = Core::new(Point::default());
+            core.ready();
+            Self {
+                core: RefCell::new(core),
+                screen: Screen(Cell::new(false)),
+                base,
+                now: Cell::new(base),
+                advance,
+                send_after: Duration::ZERO,
+                release_on_poll: false,
+                reads: RefCell::new(Vec::new()),
+                sends: Cell::new(0),
+                cancelled: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn hold(&self) {
+            assert!(self.core.borrow_mut().mouse_on(
+                &self.screen,
+                super::super::Input::Down(Button::Right),
+                Point::default()
+            ));
+        }
+    }
+
+    impl Runtime for Harness {
+        type Screen = Screen;
+
+        fn core<T>(&self, f: impl FnOnce(&mut Core) -> T) -> Option<T> {
+            Some(f(&mut self.core.borrow_mut()))
+        }
+        fn desktop(&self) -> &Screen {
+            &self.screen
+        }
+        fn read(&self, polling: (bool, bool), events: &impl Fn(Event)) -> Message {
+            self.reads.borrow_mut().push(polling);
+            assert!(
+                self.reads.borrow().len() <= 4,
+                "receipt lifecycle must make progress without posted messages"
+            );
+            pump(
+                polling,
+                &mut (),
+                |()| Read::Message(Message::Stop),
+                |()| {
+                    if self.release_on_poll {
+                        assert!(self.core.borrow_mut().mouse_on(
+                            &self.screen,
+                            super::super::Input::Up(Button::Right),
+                            Point::default()
+                        ));
+                    }
+                    Read::Empty
+                },
+                || self.now.set(self.now.get() + self.advance),
+                events,
+            )
+        }
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+        fn start_delay(&self, _: u32) -> usize {
+            1
+        }
+        fn cancel_delay(&self, id: usize) {
+            self.cancelled.borrow_mut().push(id);
+        }
+        fn elapsed(&self, press: u64) {
+            self.core.borrow_mut().delay_elapsed(press);
+        }
+        fn send(&self, kind: ReplayKind, steps: &[Step]) -> bool {
+            self.sends.set(self.sends.get() + 1);
+            self.now.set(self.base + self.send_after);
+            let mut core = self.core.borrow_mut();
+            core.replays.expect(steps.len(), self.now.get());
+            core.replay_result(kind, steps, steps.len());
+            true
+        }
+        fn grant_foreground(&self) {
+            panic!("these presses must never open the popup");
+        }
+    }
+
+    #[test]
+    fn driver_expires_a_lost_replay_with_no_posted_message() {
+        let base = Instant::now();
+        let runtime = Harness::new(base, super::super::shutdown::REPLAY_WAIT);
+        runtime.core.borrow_mut().replays.expect(2, base);
+        let events = RefCell::new(Vec::new());
+        drive(400, &runtime, &|event| events.borrow_mut().push(event));
+        assert_eq!(*events.borrow(), [Event::ReplayUnseen { count: 2 }]);
+        assert_eq!(*runtime.reads.borrow(), [(false, true), (false, false)]);
+        assert!(!runtime.core.borrow().replay_waiting());
+        assert_eq!(
+            runtime.now.get(),
+            base + super::super::shutdown::REPLAY_WAIT
+        );
+    }
+
+    #[test]
+    fn driver_finishes_a_late_stop_receipt_at_the_per_stop_cap() {
+        let base = Instant::now();
+        let mut runtime = Harness::new(base, Duration::from_millis(100));
+        runtime.send_after = Duration::from_millis(400);
+        runtime.hold();
+        let events = RefCell::new(Vec::new());
+        drive(400, &runtime, &|event| events.borrow_mut().push(event));
+        assert_eq!(*events.borrow(), [Event::ReplayUnseen { count: 2 }]);
+        assert_eq!(*runtime.reads.borrow(), [(false, false), (true, true)]);
+        assert_eq!(*runtime.cancelled.borrow(), [1]);
+        assert_eq!(runtime.sends.get(), 1);
+        assert!(!runtime.core.borrow().replay_waiting());
+        assert_eq!(
+            runtime.now.get(),
+            base + super::super::shutdown::REPLAY_WAIT
+        );
+    }
+
+    #[test]
+    fn driver_rejects_an_unreachable_stop_replay_and_reports_the_block() {
+        let base = Instant::now();
+        let mut runtime = Harness::new(base, Duration::from_millis(1));
+        runtime.hold();
+        runtime.screen.0.set(true);
+        runtime.release_on_poll = true;
+        let events = RefCell::new(Vec::new());
+        drive(400, &runtime, &|event| events.borrow_mut().push(event));
+        assert_eq!(*events.borrow(), [Event::ReplayBlocked { count: 2 }]);
+        assert_eq!(runtime.sends.get(), 0);
+        assert_eq!(*runtime.reads.borrow(), [(false, false), (true, false)]);
+        assert!(!runtime.core.borrow().owes_release());
+    }
 }

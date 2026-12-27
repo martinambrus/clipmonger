@@ -45,5 +45,9 @@ clipboard-win = "5.4.3"
 enigo = "0.6.1"
 global-hotkey = "0.9.0"
 
+[dev-dependencies]
+# Pure hook encoding tests use Win32 data types without calling Windows.
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
 [lints]
 workspace = true

@@ -213,3 +213,74 @@ fn warn_count(event: &str, count: usize) {
         &[("count", &count.to_string())],
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn warning(test: &str, event: Event, name: &str, count: usize) {
+        use clipmonger_core::runtime_log::{self, Role};
+        if !crate::office_split_tests::runtime_log_child(test) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("right-hold-warning-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        runtime_log::init_global(&dir, Role::Daemon).unwrap();
+        let (events, inbox) = std::sync::mpsc::channel();
+        events.send(Message::Hook(event)).unwrap();
+        events.send(Message::Stop).unwrap();
+        run(
+            &inbox,
+            &events,
+            &Weak::new(),
+            Box::new(|_, _| panic!("no hook requested")),
+            Box::new(|_| panic!("no window requested")),
+            |_, _, _| panic!("no popup requested"),
+        );
+        let records = runtime_log::global_tail(&dir, Role::Daemon, 100).unwrap();
+        let records: Vec<serde_json::Value> = records
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let matching: Vec<_> = records
+            .iter()
+            .filter(|record| record["event"] == name)
+            .collect();
+        assert_eq!(matching.len(), 1, "missing/duplicate warning: {records:?}");
+        let record = matching[0];
+        assert_eq!(record["sev"], "warn");
+        assert_eq!(record["count"], count.to_string());
+        assert_eq!(
+            record.as_object().unwrap().len(),
+            4,
+            "count-only diagnostic: {record}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replay_unseen_warning_contains_only_the_count() {
+        warning(
+            concat!(
+                module_path!(),
+                "::replay_unseen_warning_contains_only_the_count"
+            ),
+            Event::ReplayUnseen { count: 7 },
+            "right_hold.replay_unseen",
+            7,
+        );
+    }
+
+    #[test]
+    fn replay_blocked_warning_contains_only_the_count() {
+        warning(
+            concat!(
+                module_path!(),
+                "::replay_blocked_warning_contains_only_the_count"
+            ),
+            Event::ReplayBlocked { count: 3 },
+            "right_hold.replay_blocked",
+            3,
+        );
+    }
+}

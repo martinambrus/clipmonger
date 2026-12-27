@@ -4,8 +4,7 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
-#[cfg(windows)]
-#[allow(unsafe_code)]
+#[cfg(any(windows, test))]
 mod hook;
 mod machine;
 mod reach;
