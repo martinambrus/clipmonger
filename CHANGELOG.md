@@ -323,9 +323,6 @@ reserved for the release that passes all seg-11 §5 gates.
   clipboard bar, and Windows and X11 show "Paste is not available right now"
   again instead of an English detail.
 
-- On Windows, turning **Hold right-click** off or quitting while the button is
-  held no longer leaves the window with a release and no press.
-
 - In the popup, closing a menu or a row disappearing under the pointer no
   longer swallows or doubles the next click, and clicking a disabled
   **Paste as** keeps its menu open. Names keep flags and emoji whole, and
