@@ -171,6 +171,10 @@ impl Core {
 
     /// Handle physical input using the same desktop dispatch as the hook.
     pub fn mouse_on(&mut self, desktop: &impl Desktop, input: Input, at: Point) -> bool {
+        if self.accepting && !self.owes_release() && desktop.foreground_out_of_reach() {
+            self.pass_unreachable_input();
+            return false;
+        }
         let press = if input == Input::Down(Button::Right) && self.accepting() {
             look(desktop, at)
         } else {
@@ -185,8 +189,15 @@ impl Core {
         self.stop();
     }
 
-    /// Focus can change after the press, including between stop and injection.
-    /// Refuse the batch as if `SendInput` had rejected it, preserving release repair.
+    /// Forget queued injection while physical input can still pass through UIPI.
+    fn pass_unreachable_input(&mut self) {
+        self.pending
+            .retain(|action| !matches!(action, Action::Replay(_, _)));
+        self.pending.extend(self.machine.abandon_replays());
+    }
+
+    /// Focus can change between the physical event and injection. While running,
+    /// pass subsequent physical input; stopping keeps its consumed-release repair.
     pub fn reject_unreachable_replay(
         &mut self,
         desktop: &impl Desktop,
@@ -196,8 +207,12 @@ impl Core {
         if !desktop.foreground_out_of_reach() {
             return false;
         }
-        self.expect_replay(steps.len());
-        self.replay_result(kind, steps, 0);
+        if self.accepting {
+            self.pass_unreachable_input();
+        } else {
+            self.expect_replay(steps.len());
+            self.replay_result(kind, steps, 0);
+        }
         true
     }
 

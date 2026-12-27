@@ -210,6 +210,17 @@ impl Machine {
         }
     }
 
+    /// Injection is out of reach; future physical input must no longer queue
+    /// behind batches that will never be sent.
+    pub fn abandon_replays(&mut self) -> Vec<Action> {
+        self.outstanding = 0;
+        let actions = self.abandon();
+        if self.state == State::Passing {
+            self.state = State::Idle;
+        }
+        actions
+    }
+
     /// One [`Action::Replay`] has been injected.
     pub fn sent(&mut self) {
         self.outstanding = self.outstanding.saturating_sub(1);

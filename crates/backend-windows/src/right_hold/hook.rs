@@ -36,8 +36,8 @@ impl ReplayReports {
         send: impl FnOnce() -> bool,
         events: &impl Fn(Event),
     ) {
-        if stopping && reject() {
-            if !self.stopped {
+        if reject() {
+            if stopping && !self.stopped {
                 self.stopped = true;
                 events(Event::ReplayBlocked { count });
             }
@@ -284,16 +284,16 @@ mod tests {
     use crate::right_hold::machine::{Point, ReplayKind};
 
     #[test]
-    fn stop_rejection_reports_once_and_never_sends_but_running_replays_do() {
+    fn unreachable_replays_never_send_and_only_stopping_reports_once() {
         let mut reports = ReplayReports::default();
         let events = RefCell::new(Vec::new());
         let report = |event| events.borrow_mut().push(event);
-        // Running replays still try SendInput, even when focus is unreachable.
+        // Running input bypasses injection without a stop warning.
         reports.run(
             false,
             2,
-            || panic!("only stop checks reach"),
             || true,
+            || panic!("blocked batch must not inject"),
             &report,
         );
         for count in [2, 4] {
@@ -622,5 +622,196 @@ mod tests {
         assert_eq!(runtime.sends.get(), 0);
         assert_eq!(*runtime.reads.borrow(), [(false, false), (true, false)]);
         assert!(!runtime.core.borrow().owes_release());
+    }
+
+    /// SendInput reports success even when UIPI drops every injected event.
+    struct Delivery<'a> {
+        core: &'a RefCell<Core>,
+        screen: &'a Screen,
+        received: Vec<Step>,
+        attempts: usize,
+    }
+
+    impl Delivery<'_> {
+        fn physical(&mut self, input: super::super::Input, at: Point) {
+            if !self.core.borrow_mut().mouse_on(self.screen, input, at) {
+                let step = match input {
+                    super::super::Input::Move => Step::MoveTo(at),
+                    super::super::Input::Down(button) => Step::Down(button),
+                    super::super::Input::Up(button) => Step::Up(button),
+                    super::super::Input::Wheel { horizontal, delta } => {
+                        Step::Wheel { horizontal, delta }
+                    }
+                };
+                self.received.push(step);
+            }
+        }
+
+        fn drain(&mut self, events: &impl Fn(Event)) {
+            let mut reports = ReplayReports::default();
+            loop {
+                let action = self.core.borrow_mut().next_action();
+                let Some(action) = action else { break };
+                if let Action::Replay(kind, steps) = action {
+                    reports.run(
+                        false,
+                        steps.len(),
+                        || {
+                            self.core.borrow_mut().reject_unreachable_replay(
+                                self.screen,
+                                kind,
+                                &steps,
+                            )
+                        },
+                        || {
+                            self.attempts += 1;
+                            let mut core = self.core.borrow_mut();
+                            core.expect_replay(steps.len());
+                            if !self.screen.foreground_out_of_reach() {
+                                self.received.extend(steps.iter().copied());
+                                for _ in &steps {
+                                    let tag = core.replay_tag();
+                                    core.injected_tag(tag);
+                                }
+                            }
+                            core.replay_result(kind, &steps, steps.len());
+                            true
+                        },
+                        events,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unreachable_foreground_passes_the_release_and_other_physical_input() {
+        use super::super::Input;
+        let at = Point { x: 20, y: 30 };
+        for trigger in [
+            Input::Up(Button::Right),
+            Input::Move,
+            Input::Down(Button::Left),
+            Input::Wheel {
+                horizontal: false,
+                delta: 120,
+            },
+        ] {
+            let runtime = Harness::new(Instant::now(), Duration::ZERO);
+            runtime.hold();
+            runtime.screen.0.set(true);
+            runtime
+                .core
+                .borrow_mut()
+                .delay_elapsed_on(&runtime.screen, 1);
+            let events = RefCell::new(Vec::new());
+            let report = |event| events.borrow_mut().push(event);
+            let mut delivery = Delivery {
+                core: &runtime.core,
+                screen: &runtime.screen,
+                received: Vec::new(),
+                attempts: 0,
+            };
+            delivery.physical(trigger, at);
+            if trigger != Input::Up(Button::Right) {
+                // A second event before draining used to become a Queued replay.
+                delivery.physical(Input::Up(Button::Right), at);
+            }
+            delivery.drain(&report);
+            ReplayReports::expire(
+                &mut runtime.core.borrow_mut(),
+                Instant::now() + Duration::from_secs(1),
+                &report,
+            );
+            assert!(
+                delivery.received.contains(&Step::Up(Button::Right)),
+                "release lost after {trigger:?}"
+            );
+            assert_eq!(
+                delivery.attempts, 0,
+                "must pass physical input after {trigger:?}"
+            );
+            assert_eq!(
+                delivery.received.len(),
+                if trigger == Input::Up(Button::Right) {
+                    1
+                } else {
+                    2
+                }
+            );
+            assert!(
+                events.borrow().is_empty(),
+                "no replay_unseen for bypassed input"
+            );
+            runtime.screen.0.set(false);
+            runtime.hold();
+            assert_eq!(
+                runtime.core.borrow_mut().next_action(),
+                Some(Action::StartDelay(2))
+            );
+            assert!(
+                !runtime.core.borrow().has_pending(),
+                "a passed release must not need a later repair"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blocked_hold_replays_the_click_if_focus_is_reachable_at_release() {
+        let runtime = Harness::new(Instant::now(), Duration::ZERO);
+        runtime.hold();
+        runtime.screen.0.set(true);
+        runtime
+            .core
+            .borrow_mut()
+            .delay_elapsed_on(&runtime.screen, 1);
+        runtime.screen.0.set(false);
+        let mut delivery = Delivery {
+            core: &runtime.core,
+            screen: &runtime.screen,
+            received: Vec::new(),
+            attempts: 0,
+        };
+        delivery.physical(super::super::Input::Up(Button::Right), Point::default());
+        let events = RefCell::new(Vec::new());
+        delivery.drain(&|event| events.borrow_mut().push(event));
+        assert_eq!(delivery.attempts, 1);
+        assert!(delivery.received.contains(&Step::Down(Button::Right)));
+        assert!(delivery.received.contains(&Step::Up(Button::Right)));
+        assert!(!runtime.core.borrow().replay_waiting());
+        assert!(events.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_running_replay_is_never_injected_after_focus_becomes_unreachable() {
+        let runtime = Harness::new(Instant::now(), Duration::ZERO);
+        runtime.hold();
+        assert!(runtime.core.borrow_mut().mouse_on(
+            &runtime.screen,
+            super::super::Input::Move,
+            Point { x: 20, y: 30 }
+        ));
+        assert!(runtime.core.borrow_mut().mouse_on(
+            &runtime.screen,
+            super::super::Input::Wheel {
+                horizontal: false,
+                delta: 120
+            },
+            Point::default()
+        ));
+        runtime.screen.0.set(true);
+        let mut reports = ReplayReports::default();
+        let events = RefCell::new(Vec::new());
+        actions(&runtime, 400, &mut None, false, &mut reports, &|event| {
+            events.borrow_mut().push(event)
+        });
+        assert_eq!(runtime.sends.get(), 0);
+        assert!(!runtime.core.borrow_mut().mouse_on(
+            &runtime.screen,
+            super::super::Input::Up(Button::Right),
+            Point::default()
+        ));
+        assert!(!runtime.core.borrow().replay_waiting());
+        assert!(events.borrow().is_empty());
     }
 }
