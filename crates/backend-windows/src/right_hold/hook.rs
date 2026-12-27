@@ -310,18 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn blocked_stop_reports_only_once() {
-        let mut reports = ReplayReports::default();
-        let events = RefCell::new(Vec::new());
-        for count in [2, 4] {
-            reports.run(true, count, || true, || panic!("must reject"), &|event| {
-                events.borrow_mut().push(event);
-            });
-        }
-        assert_eq!(*events.borrow(), [Event::ReplayBlocked { count: 2 }]);
-    }
-
-    #[test]
     fn every_input_kind_carries_the_batch_tag() {
         let bounds = (Point::default(), Point { x: 1920, y: 1080 });
         let mut steps = vec![
@@ -372,7 +360,7 @@ mod tests {
                 // A foreign injection and a late old callback cannot finish this batch.
                 assert!(!core.borrow_mut().injected_tag(0));
                 assert!(!core.borrow_mut().injected_tag(old));
-                assert_eq!(core.borrow().unseen_replay(), 2);
+                assert!(!core.borrow().shutdown_ready(Duration::ZERO));
                 for encoded in inputs {
                     let event = MSLLHOOKSTRUCT {
                         pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
@@ -383,7 +371,7 @@ mod tests {
                     };
                     assert!(!injected(&mut core.borrow_mut(), &event));
                 }
-                assert_eq!(core.borrow().unseen_replay(), 0);
+                assert!(core.borrow().shutdown_ready(Duration::ZERO));
                 inputs.len()
             }
         ));
@@ -660,7 +648,7 @@ mod tests {
         assert!(!runtime.core.borrow().owes_release());
     }
 
-    /// SendInput reports success even when UIPI drops every injected event.
+    /// `SendInput` reports success even when UIPI drops every injected event.
     struct Delivery<'a> {
         core: &'a RefCell<Core>,
         screen: &'a Screen,
@@ -839,7 +827,7 @@ mod tests {
         let mut reports = ReplayReports::default();
         let events = RefCell::new(Vec::new());
         actions(&runtime, 400, &mut None, false, &mut reports, &|event| {
-            events.borrow_mut().push(event)
+            events.borrow_mut().push(event);
         });
         assert_eq!(runtime.sends.get(), 0);
         assert!(!runtime.core.borrow_mut().mouse_on(

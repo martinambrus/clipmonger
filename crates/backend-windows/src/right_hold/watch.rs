@@ -70,12 +70,4 @@ impl ReplayWatch {
             .map(|receipt| receipt.remaining)
             .sum()
     }
-
-    #[cfg(test)]
-    pub fn unseen(&self) -> usize {
-        self.receipts
-            .back()
-            .filter(|receipt| receipt.tag == self.current)
-            .map_or(0, |receipt| receipt.remaining)
-    }
 }

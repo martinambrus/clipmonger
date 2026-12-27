@@ -299,11 +299,6 @@ impl Core {
         false
     }
 
-    #[cfg(test)]
-    pub fn unseen_replay(&self) -> usize {
-        self.replays.unseen()
-    }
-
     pub fn sent(&mut self) {
         self.machine.sent();
     }
@@ -494,17 +489,21 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_replay_does_not_add_to_the_next_replays_count() {
+    fn completing_a_new_batch_leaves_older_receipts_outstanding() {
         let mut core = ready();
         core.expect_replay(4);
-        assert_eq!(core.unseen_replay(), 4);
+        let old = core.replay_tag();
         core.expect_replay(2);
-        assert_eq!(core.unseen_replay(), 2);
-        core.injected_tag(core.replay_tag());
-        core.injected_tag(core.replay_tag());
-        assert_eq!(core.unseen_replay(), 0);
-        assert!(core.replay_waiting());
+        let latest = core.replay_tag();
+        core.injected_tag(latest);
         assert!(!core.shutdown_ready(std::time::Duration::ZERO));
+        core.injected_tag(latest);
+        assert!(!core.shutdown_ready(std::time::Duration::ZERO));
+        for _ in 0..4 {
+            core.injected_tag(old);
+        }
+        assert!(core.shutdown_ready(std::time::Duration::ZERO));
+        assert_eq!(core.finish_replays(), 0);
     }
 
     #[test]
@@ -613,9 +612,8 @@ mod tests {
             for _ in 0..sent {
                 core.injected_tag(core.replay_tag());
             }
-            assert_eq!(
-                core.unseen_replay(),
-                0,
+            assert!(
+                !core.replay_waiting(),
                 "refused input is not awaiting delivery"
             );
             assert!(core.owes_release());
@@ -656,7 +654,7 @@ mod tests {
         core.expect_replay(steps.len());
         core.replay_result(ReplayKind::Click, &steps, 1);
         core.injected_tag(core.replay_tag());
-        assert_eq!(core.unseen_replay(), 0);
+        assert!(!core.replay_waiting());
         assert_eq!(
             actions(&mut core),
             [Action::Replay(
@@ -689,7 +687,7 @@ mod tests {
         let release = [Step::Up(Button::Right)];
         core.expect_replay(1);
         core.replay_result(ReplayKind::Queued, &release, 0);
-        assert_eq!(core.unseen_replay(), 0);
+        assert!(!core.replay_waiting());
         assert_eq!(
             actions(&mut core),
             [Action::Replay(ReplayKind::LostRelease, release.to_vec())]
@@ -855,13 +853,14 @@ mod tests {
                 ),
                 sent == 2
             );
-            assert_eq!(core.unseen_replay(), sent);
+            assert_eq!(core.replay_waiting(), sent > 0);
             assert!(!core.injected_tag(0));
-            assert_eq!(core.unseen_replay(), sent);
-            for _ in 0..sent {
+            assert_eq!(core.replay_waiting(), sent > 0);
+            for remaining in (0..sent).rev() {
                 assert!(!core.injected_tag(core.replay_tag()));
+                assert_eq!(core.replay_waiting(), remaining > 0);
             }
-            assert_eq!(core.unseen_replay(), 0);
+            assert!(core.shutdown_ready(std::time::Duration::ZERO));
         }
     }
 

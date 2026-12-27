@@ -63,7 +63,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fix3_hook_pump_drains_inserted_replays_through_injected_callbacks() {
+    fn hook_pump_waits_for_every_receipt_through_production_shutdown_ready() {
         use super::super::{
             machine::{Point, ReplayKind, Step},
             replay, Core,
@@ -71,6 +71,8 @@ mod tests {
         use std::cell::{Cell, RefCell};
         for sent in 0..=2 {
             let core = RefCell::new(Core::new(Point::default()));
+            core.borrow_mut().expect_replay(1);
+            let old = core.borrow().replay_tag();
             let steps = [Step::MoveTo(Point::default()); 2];
             assert_eq!(
                 replay(
@@ -80,14 +82,15 @@ mod tests {
                         &steps,
                         progress
                     ),
-                    || sent
+                    || sent,
                 ),
                 sent == 2
             );
             let mut core = core.into_inner();
-            assert_eq!(core.unseen_replay(), sent);
+            let latest = core.replay_tag();
             let idles = Cell::new(0);
-            for remaining in (0..sent).rev() {
+            for _ in 0..sent {
+                assert!(!core.shutdown_ready(Duration::ZERO));
                 assert_eq!(
                     pump(
                         true,
@@ -95,23 +98,25 @@ mod tests {
                         |_| panic!("shutdown must not block awaiting posted messages"),
                         |core| {
                             assert!(!core.injected_tag(0));
-                            assert_eq!(core.unseen_replay(), remaining + 1);
-                            assert!(!core.injected_tag(core.replay_tag()));
+                            assert!(!core.shutdown_ready(Duration::ZERO));
+                            assert!(!core.injected_tag(latest));
                             Read::Empty
                         },
                         || idles.set(idles.get() + 1),
-                        &|_| panic!("empty queue is not an error")
+                        &|_| panic!("empty queue is not an error"),
                     ),
                     Message::Run
                 );
-                assert_eq!(core.unseen_replay(), remaining);
-                assert_eq!(
-                    ready(Duration::ZERO, false, core.unseen_replay()),
-                    remaining == 0
-                );
             }
             assert_eq!(idles.get(), sent);
-            assert!(ready(Duration::ZERO, false, core.unseen_replay()));
+            assert!(
+                !core.shutdown_ready(Duration::ZERO),
+                "the older receipt is still outstanding"
+            );
+            assert!(core.shutdown_ready(REPLAY_WAIT));
+            core.injected_tag(old);
+            assert!(core.shutdown_ready(Duration::ZERO));
+            assert_eq!(core.finish_replays(), 0);
         }
     }
 

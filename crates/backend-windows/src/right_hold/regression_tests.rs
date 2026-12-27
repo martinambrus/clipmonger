@@ -172,27 +172,33 @@ fn stop_replay_is_rejected_if_foreground_became_elevated() {
     screen.foreground.foreground.set(Some(12));
     screen.foreground.level.set(Some(0x3000));
     assert!(core.reject_unreachable_replay(&screen, kind, &steps));
-    assert_eq!(core.unseen_replay(), 0);
+    assert!(!core.replay_waiting());
     assert!(core.mouse_on(&screen, Input::Up(Button::Right), Point::default()));
     assert!(!core.owes_release());
-    assert!(shutdown::ready(Duration::ZERO, false, core.unseen_replay()));
+    assert!(core.shutdown_ready(Duration::ZERO));
 }
 
 #[test]
 fn late_callbacks_from_a_lost_replay_cannot_complete_a_new_replay() {
     let mut watch = ReplayWatch::default();
     let now = Instant::now();
-    let old = watch.expect(4, now);
+    let old = watch.expect(2, now);
     let new = watch.expect(2, now);
     assert_ne!(old, new);
     watch.seen(old);
     watch.seen(old);
-    assert_eq!(watch.unseen(), 2);
+    watch.seen(old);
+    watch.seen(old);
+    assert!(
+        watch.waiting(),
+        "old callbacks cannot complete the new batch"
+    );
     watch.seen(new);
+    assert!(watch.waiting(), "the new batch needs both callbacks");
     watch.seen(new);
-    assert_eq!(watch.unseen(), 0);
+    assert!(!watch.waiting());
     watch.seen(new);
-    assert_eq!(watch.unseen(), 0);
+    assert_eq!(watch.finish(), 0);
 }
 
 #[test]
@@ -205,7 +211,7 @@ fn unseen_click_replays_expire_once_without_stopping_or_further_input() {
     let new = watch.expect(2, now + Duration::from_millis(100));
     watch.seen(new);
     watch.seen(new);
-    assert_eq!(watch.unseen(), 0);
+    assert!(watch.waiting(), "the old batch still needs two callbacks");
     assert_eq!(
         watch.expire(
             (now + shutdown::REPLAY_WAIT)
@@ -226,7 +232,7 @@ fn refused_and_fully_seen_replays_never_warn_or_hold_shutdown() {
     let id = watch.expect(3, now);
     watch.seen(id);
     watch.refused(2);
-    assert_eq!(watch.unseen(), 0);
+    assert!(!watch.waiting());
     assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 0);
     let id = watch.expect(2, now);
     watch.seen(id);
@@ -247,7 +253,6 @@ fn shutdown_waits_for_older_receipts_after_the_newest_batch_is_refused() {
         } else {
             core.injected_tag(latest);
         }
-        assert_eq!(core.unseen_replay(), 0);
         assert!(core.replay_waiting());
         assert!(
             !core.shutdown_ready(Duration::ZERO),
