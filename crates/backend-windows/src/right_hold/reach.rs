@@ -21,10 +21,20 @@ impl Reach {
         }
     }
 
+    /// Called once at hook startup, outside its callback.
+    pub fn start(own: Option<u32>, events: &impl Fn(super::Event)) -> Self {
+        if own.is_none() {
+            events(super::Event::IntegrityUnknown { count: 1 });
+        }
+        Self::new(own)
+    }
+
     fn higher(&self, level: Option<u32>) -> bool {
         match (self.own, level) {
             (Some(own), Some(other)) => other > own,
-            _ => true,
+            // Preserve ordinary-window holds when our token cannot be read.
+            (None, level) => level.is_some_and(|level| level > 0x2000),
+            (Some(_), None) => true,
         }
     }
 
@@ -39,7 +49,7 @@ impl Reach {
         };
         let Some(pid) = source.process_id(window) else {
             self.foreground = None;
-            return true;
+            return self.higher(None);
         };
         let key = (window, pid);
         let level = match self.foreground {

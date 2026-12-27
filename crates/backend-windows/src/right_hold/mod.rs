@@ -50,6 +50,9 @@ pub enum Event {
     ReplayBlocked {
         count: usize,
     },
+    IntegrityUnknown {
+        count: usize,
+    },
     Failed {
         operation: &'static str,
         class: &'static str,
@@ -843,6 +846,9 @@ mod tests {
     fn a_press_over_a_window_out_of_reach_never_reaches_the_machine() {
         for elevated in [Some(true), None] {
             for we_elevated in [Some(false), None] {
+                if elevated.is_none() && we_elevated.is_none() {
+                    continue;
+                }
                 let mut core = ready();
                 let desktop = Fake {
                     we_elevated,

@@ -188,6 +188,9 @@ fn run(
             Message::Hook(Event::ReplayBlocked { count }) => {
                 warn_count("right_hold.replay_blocked", count);
             }
+            Message::Hook(Event::IntegrityUnknown { count }) => {
+                warn_count("right_hold.integrity_unknown", count);
+            }
             Message::Hook(Event::Failed { operation, class }) => {
                 warn("right_hold.failed", operation, class);
             }
@@ -281,6 +284,18 @@ mod tests {
             Event::ReplayBlocked { count: 3 },
             "right_hold.replay_blocked",
             3,
+        );
+    }
+    #[test]
+    fn integrity_unknown_warning_contains_only_the_count() {
+        warning(
+            concat!(
+                module_path!(),
+                "::integrity_unknown_warning_contains_only_the_count"
+            ),
+            Event::IntegrityUnknown { count: 1 },
+            "right_hold.integrity_unknown",
+            1,
         );
     }
 }

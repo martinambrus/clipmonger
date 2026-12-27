@@ -168,7 +168,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
         y: metric(SM_CYDRAG),
     };
     REACH.with(|cell| {
-        *cell.borrow_mut() = Reach::new(crate::sys::current_process_integrity_level());
+        *cell.borrow_mut() = Reach::start(crate::sys::current_process_integrity_level(), events);
     });
     CORE.with(|cell| *cell.borrow_mut() = Some(Core::new(drag)));
     // SAFETY: a null name asks for this program's own module.

@@ -45,7 +45,8 @@ fn foreground_and_pointer_compare_actual_integrity_levels() {
             let mut reach = Reach::new(own);
             let blocked = match (own, target) {
                 (Some(own), Some(target)) => target > own,
-                _ => true,
+                (None, target) => target.is_some_and(|level| level > 0x2000),
+                (Some(_), None) => true,
             };
             assert_eq!(reach.pointer_out_of_reach(&source, 11), blocked);
             assert_eq!(reach.foreground_out_of_reach(&source), blocked);
@@ -266,4 +267,53 @@ fn shutdown_waits_for_older_receipts_after_the_newest_batch_is_refused() {
         core.injected_tag(old);
         assert!(core.shutdown_ready(Duration::ZERO));
     }
+}
+
+#[test]
+fn unknown_own_integrity_holds_ordinary_windows_and_blocks_only_known_higher_levels() {
+    let mut reach = Reach::new(None);
+    for (target, blocked) in [
+        (Some(0x1000), false),
+        (Some(0x2000), false),
+        (Some(0x3000), true),
+        (None, false),
+    ] {
+        let source = Source::new(target);
+        assert_eq!(
+            reach.pointer_out_of_reach(&source, 11),
+            blocked,
+            "target {target:?}"
+        );
+        reach = Reach::new(None);
+        assert_eq!(
+            reach.foreground_out_of_reach(&source),
+            blocked,
+            "target {target:?}"
+        );
+    }
+    let source = Source::new(None);
+    source.pid.set(None);
+    assert!(!reach.pointer_out_of_reach(&source, 11));
+    assert!(!reach.foreground_out_of_reach(&source));
+    let screen = Screen {
+        foreground: Source::new(Some(0x2000)),
+        reach: RefCell::new(Reach::new(None)),
+    };
+    let mut core = Core::new(Point::default());
+    core.ready();
+    assert!(core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
+    assert_eq!(core.next_action(), Some(Action::StartDelay(1)));
+}
+
+#[test]
+fn unknown_own_integrity_reports_one_count_only_warning_at_startup() {
+    let events = RefCell::new(Vec::new());
+    let mut reach = Reach::start(None, &|event| events.borrow_mut().push(event));
+    for _ in 0..10 {
+        reach.foreground_out_of_reach(&Source::new(Some(0x2000)));
+        reach.pointer_out_of_reach(&Source::new(None), 11);
+    }
+    assert_eq!(*events.borrow(), [Event::IntegrityUnknown { count: 1 }]);
+    let _known = Reach::start(Some(0x2000), &|event| events.borrow_mut().push(event));
+    assert_eq!(events.borrow().len(), 1);
 }
