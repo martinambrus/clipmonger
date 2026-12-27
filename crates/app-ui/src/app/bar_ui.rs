@@ -522,6 +522,7 @@ mod tests {
             "paste.macos_secure_input",
             "paste.macos_secure_clipboard",
             "paste.macos_accessibility_clipboard",
+            "paste.macos_accessibility",
         ] {
             for message in [
                 strings::english(id).to_string(),

@@ -7,6 +7,7 @@ use clipmonger_core::runtime_log;
 use clipmonger_core::store::ClipFacts;
 
 const ENTRIES: &[(&str, &str)] = &[
+    ("paste.macos_accessibility", "needs Accessibility permission: turn Clipmonger on in System Settings > Privacy & Security > Accessibility (macOS 12 and older: System Preferences > Security & Privacy > Privacy > Accessibility)"),
     ("paste.macos_accessibility_clipboard", "needs Accessibility permission: turn Clipmonger on in System Settings > Privacy & Security > Accessibility (macOS 12 and older: System Preferences > Security & Privacy > Privacy > Accessibility); press Cmd+V to paste the selected clip"),
     ("paste.macos_secure_input", "secure input is on (a password field or Secure Keyboard Entry)"),
     ("paste.macos_secure_clipboard", "secure input is on (a password field or Secure Keyboard Entry): press Cmd+V"),
@@ -2407,6 +2408,7 @@ pub fn paste_refusal(message: &str) -> Option<String> {
         "paste.macos_secure_input",
         "paste.macos_secure_clipboard",
         "paste.macos_accessibility_clipboard",
+        "paste.macos_accessibility",
     ] {
         if message == english(id) || message.ends_with(&format!(": {}", english(id))) {
             return Some(text(id).to_string());
@@ -2503,6 +2505,7 @@ mod paste_refusal_tests {
             "paste.macos_secure_input",
             "paste.macos_secure_clipboard",
             "paste.macos_accessibility_clipboard",
+            "paste.macos_accessibility",
         ] {
             assert_eq!(
                 paste_refusal(&format!("paste.execute: denied: {}", english(id))),
