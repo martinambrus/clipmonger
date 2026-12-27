@@ -462,7 +462,7 @@ mod tests {
             assert_eq!(warnings.record(1, now), Some(1));
             assert_eq!(warnings.record(7, now), None);
             warnings.last = Some(
-                now - Duration::from_secs(60)
+                now.checked_sub(Duration::from_secs(60)).unwrap()
                     + if timer {
                         Duration::from_millis(10)
                     } else {

@@ -7,13 +7,14 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{bring_to_front, install, Hook};
 
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+#[path = "hook_types.rs"]
+mod types;
+use types::{
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
     MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_XUP, MOUSEINPUT, MOUSE_EVENT_FLAGS, MSLLHOOKSTRUCT, XBUTTON1, XBUTTON2,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{MSLLHOOKSTRUCT, XBUTTON1, XBUTTON2};
 
 use std::time::Instant;
 
@@ -363,7 +364,7 @@ mod tests {
                 assert!(!core.borrow().shutdown_ready(Duration::ZERO));
                 for encoded in inputs {
                     let event = MSLLHOOKSTRUCT {
-                        pt: windows_sys::Win32::Foundation::POINT { x: 0, y: 0 },
+                        pt: types::POINT { x: 0, y: 0 },
                         mouseData: 0,
                         flags: 1,
                         time: 0,
