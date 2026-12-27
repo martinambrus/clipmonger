@@ -1,0 +1,153 @@
+//! Controls for foreground UIPI decisions, cached queries and replay receipts.
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use super::reach::{IntegritySource, Reach};
+use super::*;
+
+struct Source {
+    foreground: Cell<Option<i64>>,
+    pid: Cell<Option<u32>>,
+    level: Cell<Option<u32>>,
+    reads: Cell<usize>,
+}
+
+impl Source {
+    fn new(level: Option<u32>) -> Self {
+        Self {
+            foreground: Cell::new(Some(10)),
+            pid: Cell::new(Some(20)),
+            level: Cell::new(level),
+            reads: Cell::new(0),
+        }
+    }
+}
+
+impl IntegritySource for Source {
+    fn foreground(&self) -> Option<i64> {
+        self.foreground.get()
+    }
+    fn process_id(&self, _: i64) -> Option<u32> {
+        self.pid.get()
+    }
+    fn level(&self, _: u32) -> Option<u32> {
+        self.reads.set(self.reads.get() + 1);
+        self.level.get()
+    }
+}
+
+#[test]
+fn foreground_and_pointer_compare_actual_integrity_levels() {
+    for own in [None, Some(0x1000), Some(0x2000), Some(0x3000), Some(0x4000)] {
+        for target in [None, Some(0x1000), Some(0x2000), Some(0x3000), Some(0x4000)] {
+            let source = Source::new(target);
+            let mut reach = Reach::new(own);
+            let blocked = match (own, target) {
+                (Some(own), Some(target)) => target > own,
+                _ => true,
+            };
+            assert_eq!(reach.pointer_out_of_reach(&source, 11), blocked);
+            assert_eq!(reach.foreground_out_of_reach(&source), blocked);
+        }
+    }
+}
+
+#[test]
+fn foreground_cache_keys_both_window_and_process_and_caches_denial() {
+    let source = Source::new(Some(0x2000));
+    let mut reach = Reach::new(Some(0x2000));
+    for _ in 0..5 {
+        assert!(!reach.foreground_out_of_reach(&source));
+    }
+    assert_eq!(source.reads.get(), 1);
+    source.foreground.set(Some(11));
+    assert!(!reach.foreground_out_of_reach(&source));
+    assert_eq!(source.reads.get(), 2);
+    source.pid.set(Some(21)); // The same HWND was reused by another process.
+    source.level.set(None); // Includes access denied.
+    assert!(reach.foreground_out_of_reach(&source));
+    assert!(reach.foreground_out_of_reach(&source));
+    assert_eq!(source.reads.get(), 3);
+    source.foreground.set(None);
+    assert!(!reach.foreground_out_of_reach(&source));
+    source.foreground.set(Some(11));
+    source.level.set(Some(0x2000));
+    assert!(!reach.foreground_out_of_reach(&source));
+    assert_eq!(source.reads.get(), 4);
+    source.pid.set(None);
+    assert!(reach.foreground_out_of_reach(&source));
+    source.pid.set(Some(21));
+    source.level.set(Some(0x3000));
+    assert!(reach.foreground_out_of_reach(&source));
+    assert_eq!(source.reads.get(), 5);
+}
+
+struct Screen {
+    foreground: Source,
+    reach: RefCell<Reach>,
+}
+
+impl Desktop for Screen {
+    fn popup_open(&self) -> bool { false }
+    fn full_screen_in_front(&self) -> bool { false }
+    fn window_at(&self, _: Point) -> Option<(i64, bool)> { Some((7, false)) }
+    fn window_out_of_reach(&self, window: i64) -> bool {
+        self.reach.borrow().pointer_out_of_reach(&Source::new(Some(0x2000)), window)
+    }
+    fn foreground_out_of_reach(&self) -> bool {
+        self.reach.borrow_mut().foreground_out_of_reach(&self.foreground)
+    }
+    fn swapped(&self) -> bool { false }
+    fn button_down(&self, _: Button) -> bool { false }
+}
+
+#[test]
+fn elevated_foreground_bypasses_the_press_and_release_over_a_normal_window() {
+    for level in [Some(0x3000), None] {
+        let screen = Screen { foreground: Source::new(level), reach: RefCell::new(Reach::new(Some(0x2000))) };
+        let mut core = Core::new(Point { x: 4, y: 4 });
+        core.ready();
+        assert!(!core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
+        assert!(!core.mouse_on(&screen, Input::Up(Button::Right), Point::default()));
+        assert!(!core.has_pending());
+        assert_eq!(core.machine.state(), State::Idle);
+    }
+}
+
+#[test]
+fn elevated_foreground_cancels_an_earlier_hold_without_a_replay() {
+    let screen = Screen { foreground: Source::new(Some(0x2000)), reach: RefCell::new(Reach::new(Some(0x2000))) };
+    let mut core = Core::new(Point { x: 4, y: 4 });
+    core.ready();
+    assert!(core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
+    assert!(matches!(core.next_action(), Some(Action::StartDelay(1))));
+    screen.foreground.foreground.set(Some(12));
+    screen.foreground.level.set(Some(0x3000));
+    assert!(!core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
+    assert_eq!(core.next_action(), Some(Action::CancelDelay));
+    assert!(!core.has_pending());
+    core.delay_elapsed(1);
+    assert!(!core.has_pending());
+    assert!(!core.mouse_on(&screen, Input::Up(Button::Right), Point::default()));
+}
+
+#[test]
+fn stop_replay_is_rejected_if_foreground_became_elevated() {
+    let screen = Screen { foreground: Source::new(Some(0x2000)), reach: RefCell::new(Reach::new(Some(0x2000))) };
+    let mut core = Core::new(Point::default());
+    core.ready();
+    assert!(core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
+    core.next_action();
+    core.stop_on(&screen);
+    assert_eq!(core.next_action(), Some(Action::CancelDelay));
+    let Some(Action::Replay(kind, steps)) = core.next_action() else { panic!("expected stop replay") };
+    // Focus changes even after stop was requested, before the pending send.
+    screen.foreground.foreground.set(Some(12));
+    screen.foreground.level.set(Some(0x3000));
+    assert!(core.reject_unreachable_replay(&screen, kind, &steps));
+    assert_eq!(core.unseen_replay(), 0);
+    assert!(core.mouse_on(&screen, Input::Up(Button::Right), Point::default()));
+    assert!(!core.owes_release());
+    assert!(shutdown::ready(Duration::ZERO, false, core.unseen_replay()));
+}
+

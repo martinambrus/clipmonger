@@ -33,6 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::machine::{absolute, physical, place, Action, Button, Input, Point, ReplayKind, Step};
 use super::shutdown::{Message, Read};
+use super::reach::{IntegritySource, Reach};
 use super::{Core, Desktop, Event, Fronted, Held};
 use crate::window_rect::SHELL_CLASSES;
 
@@ -45,6 +46,7 @@ const WM_STOP: u32 = WM_APP + 2;
 thread_local! {
     /// Owned by the hook thread; the callback runs on that thread too.
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    static REACH: RefCell<Reach> = const { RefCell::new(Reach::new(None)) };
 }
 
 /// `None` when the state is busy or gone: the callback must never panic.
@@ -170,6 +172,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
         x: metric(SM_CXDRAG),
         y: metric(SM_CYDRAG),
     };
+    REACH.with(|cell| *cell.borrow_mut() = Reach::new(crate::sys::current_process_integrity_level()));
     CORE.with(|cell| *cell.borrow_mut() = Some(Core::new(drag)));
     // SAFETY: a null name asks for this program's own module.
     let module = unsafe { GetModuleHandleW(null()) };
@@ -222,6 +225,16 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
                 Action::CancelDelay => kill(&mut timer),
                 Action::Replay(kind, steps) => {
+                    let blocked = stopping.is_some() && with_core(|core| {
+                        core.reject_unreachable_replay(&Screen, kind, &steps)
+                    }).unwrap_or(true);
+                    if blocked {
+                        if !replay_reported {
+                            replay_reported = true;
+                            events(Event::ReplayBlocked { count: steps.len() });
+                        }
+                        continue;
+                    }
                     let sent = send(kind, &steps);
                     if !sent && !replay_reported {
                         replay_reported = true;
@@ -396,6 +409,22 @@ fn decode(message: u32, data: u32) -> Option<Input> {
     })
 }
 
+struct WindowsIntegrity;
+
+impl IntegritySource for WindowsIntegrity {
+    fn foreground(&self) -> Option<i64> {
+        crate::sys::foreground_hwnd().map(|window| window as i64)
+    }
+
+    fn process_id(&self, window: i64) -> Option<u32> {
+        crate::sys::window_pid(window as HWND)
+    }
+
+    fn level(&self, pid: u32) -> Option<u32> {
+        crate::sys::process_integrity_level(pid)
+    }
+}
+
 struct Screen;
 
 impl Desktop for Screen {
@@ -430,12 +459,12 @@ impl Desktop for Screen {
         (!window.is_null()).then(|| (window as i64, crate::pointer::is_ours(window)))
     }
 
-    fn we_are_elevated(&self) -> Option<bool> {
-        crate::sys::current_process_elevated()
+    fn window_out_of_reach(&self, window: i64) -> bool {
+        REACH.with(|cell| cell.borrow().pointer_out_of_reach(&WindowsIntegrity, window))
     }
 
-    fn elevated(&self, window: i64) -> Option<bool> {
-        crate::sys::window_pid(window as HWND).and_then(crate::sys::process_elevated)
+    fn foreground_out_of_reach(&self) -> bool {
+        REACH.with(|cell| cell.borrow_mut().foreground_out_of_reach(&WindowsIntegrity))
     }
 
     fn swapped(&self) -> bool {

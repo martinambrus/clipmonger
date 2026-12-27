@@ -182,6 +182,9 @@ fn run(
                 fire(&state, (held.x, held.y), refused);
             }
             Message::Hook(Event::Held(_)) => {}
+            Message::Hook(Event::ReplayBlocked { count }) => {
+                warn_count("right_hold.replay_blocked", count);
+            }
             Message::Hook(Event::Failed { operation, class }) => {
                 warn("right_hold.failed", operation, class);
             }
@@ -196,5 +199,14 @@ fn warn(event: &str, operation: &str, class: &str) {
         clipmonger_core::runtime_log::Severity::Warn,
         event,
         &[("operation", operation), ("class", class)],
+    );
+}
+
+/// Replay diagnostics contain only the number of input events.
+fn warn_count(event: &str, count: usize) {
+    crate::daemon_runtime_emit(
+        clipmonger_core::runtime_log::Severity::Warn,
+        event,
+        &[("count", &count.to_string())],
     );
 }

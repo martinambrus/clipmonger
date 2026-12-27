@@ -920,6 +920,73 @@ pub(crate) fn window_title_hash(hwnd: HWND) -> u64 {
     )
 }
 
+/// The mandatory integrity RID, or `None` for an inaccessible process/token.
+/// These queries never send messages to the process being inspected.
+#[cfg(windows)]
+pub(crate) fn process_integrity_level(pid: u32) -> Option<u32> {
+    // Safety: query-only process access; the owned handle is closed below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    let level = token_integrity_level(process);
+    // Safety: the handle came from OpenProcess and is still owned.
+    unsafe { CloseHandle(process) };
+    level
+}
+
+#[cfg(windows)]
+pub(crate) fn current_process_integrity_level() -> Option<u32> {
+    // Safety: the pseudo-handle is always valid and needs no close.
+    token_integrity_level(unsafe { GetCurrentProcess() })
+}
+
+#[cfg(windows)]
+fn token_integrity_level(process: HANDLE) -> Option<u32> {
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, IsValidSid, TokenIntegrityLevel,
+        TOKEN_MANDATORY_LABEL,
+    };
+    let mut token = std::ptr::null_mut();
+    // Safety: query-only access to the supplied process and a valid out-pointer.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {
+        return None;
+    }
+    let level = (|| {
+        let mut size = 0;
+        // Safety: the first call only asks how much space the token label needs.
+        unsafe {
+            GetTokenInformation(token, TokenIntegrityLevel, std::ptr::null_mut(), 0, &raw mut size);
+        }
+        if (size as usize) < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() {
+            return None;
+        }
+        let mut buffer = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+        // Safety: aligned storage has at least `size` writable bytes.
+        if unsafe {
+            GetTokenInformation(token, TokenIntegrityLevel, buffer.as_mut_ptr().cast(), size, &raw mut size)
+        } == 0 {
+            return None;
+        }
+        // Safety: a successful query initialized the label and its in-buffer SID.
+        let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid };
+        // Safety: the SID belongs to the still-live token information buffer.
+        if unsafe { IsValidSid(sid) } == 0 {
+            return None;
+        }
+        // Safety: a valid SID has a subauthority count; check before indexing it.
+        let count = unsafe { *GetSidSubAuthorityCount(sid) };
+        if count == 0 {
+            return None;
+        }
+        // Safety: count is nonzero and the SID and its subauthorities remain live.
+        Some(unsafe { *GetSidSubAuthority(sid, u32::from(count) - 1) })
+    })();
+    // Safety: token was opened above and is closed once, including all failures.
+    unsafe { CloseHandle(token) };
+    level
+}
+
 /// Whether `pid` runs elevated, or `None` when it cannot be determined.
 #[must_use]
 #[cfg(windows)]

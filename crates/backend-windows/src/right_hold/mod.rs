@@ -8,7 +8,11 @@
 #[allow(unsafe_code)]
 mod hook;
 mod machine;
+mod reach;
 mod shutdown;
+
+#[cfg(test)]
+mod regression_tests;
 
 use std::collections::VecDeque;
 
@@ -40,6 +44,9 @@ pub enum Fronted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Held(Held),
+    ReplayBlocked {
+        count: usize,
+    },
     Failed {
         operation: &'static str,
         class: &'static str,
@@ -53,9 +60,8 @@ pub(crate) trait Desktop {
     fn full_screen_in_front(&self) -> bool;
     /// The top-level window, and whether it is one of Clipmonger's.
     fn window_at(&self, at: Point) -> Option<(i64, bool)>;
-    fn we_are_elevated(&self) -> Option<bool>;
-    /// Whether the process of the window runs elevated.
-    fn elevated(&self, window: i64) -> Option<bool>;
+    fn window_out_of_reach(&self, window: i64) -> bool;
+    fn foreground_out_of_reach(&self) -> bool;
     /// Left and right are swapped.
     fn swapped(&self) -> bool;
     /// Whether the physical button is down.
@@ -68,12 +74,6 @@ pub(crate) struct Press {
     /// The event is none of our business: the state machine must not handle it.
     pub bypass: bool,
     pub window: Option<i64>,
-}
-
-/// Windows drops input injected into a more privileged process without an
-/// error, so a click held back over one could never be handed back.
-fn out_of_reach(desktop: &impl Desktop, window: i64) -> bool {
-    desktop.we_are_elevated() != Some(true) && desktop.elevated(window) != Some(false)
 }
 
 /// Whether a button other than the one this right press came from is down.
@@ -89,7 +89,9 @@ fn another_button_down(desktop: &impl Desktop) -> bool {
 
 pub(crate) fn look(desktop: &impl Desktop, at: Point) -> Press {
     let window = desktop.window_at(at);
-    if window.is_some_and(|(window, _)| out_of_reach(desktop, window)) {
+    if desktop.foreground_out_of_reach()
+        || window.is_some_and(|(window, _)| desktop.window_out_of_reach(window))
+    {
         return Press {
             bypass: true,
             ..Press::default()
@@ -173,6 +175,22 @@ impl Core {
     /// Stop through the hook's desktop entry point without querying its swallowed press.
     pub fn stop_on(&mut self, _desktop: &impl Desktop) {
         self.stop();
+    }
+
+    /// Focus can change after the press, including between stop and injection.
+    /// Refuse the batch as if SendInput had rejected it, preserving release repair.
+    pub fn reject_unreachable_replay(
+        &mut self,
+        desktop: &impl Desktop,
+        kind: ReplayKind,
+        steps: &[Step],
+    ) -> bool {
+        if !desktop.foreground_out_of_reach() {
+            return false;
+        }
+        self.expect_replay(steps.len());
+        self.replay_result(kind, steps, 0);
+        true
     }
 
     /// Returns whether to swallow the event. `press` matters for a right press only.
@@ -357,11 +375,11 @@ mod tests {
         fn window_at(&self, _: Point) -> Option<(i64, bool)> {
             self.window
         }
-        fn we_are_elevated(&self) -> Option<bool> {
-            self.we_elevated
+        fn window_out_of_reach(&self, _: i64) -> bool {
+            self.we_elevated != Some(true) && self.elevated != Some(false)
         }
-        fn elevated(&self, _: i64) -> Option<bool> {
-            self.elevated
+        fn foreground_out_of_reach(&self) -> bool {
+            false
         }
         fn swapped(&self) -> bool {
             self.swapped
