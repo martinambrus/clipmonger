@@ -39,7 +39,6 @@ use crate::window_rect::SHELL_CLASSES;
 
 /// Marks the events the hook thread injects ("RHLD").
 const TAG: usize = 0x5248_4C44;
-const REPLAY_TAG: usize = TAG + 1;
 const WM_RUN: u32 = WM_APP + 1;
 const WM_STOP: u32 = WM_APP + 2;
 
@@ -300,17 +299,17 @@ fn pointer() -> Option<Point> {
 fn send(kind: ReplayKind, steps: &[Step]) -> bool {
     let swapped = metric(SM_SWAPBUTTON) != 0;
     let placed = place(steps, pointer());
-    let inputs: Vec<INPUT> = placed
-        .iter()
-        .copied()
-        .map(|step| input(step, swapped))
-        .collect();
     super::replay(
-        inputs.len(),
+        placed.len(),
         |progress| {
             with_core(|core| core.replay_progress(kind, &placed, progress));
         },
-        || inject(&inputs),
+        || {
+            let Some(tag) = with_core(|core| core.replay_tag()) else { return 0 };
+            let inputs: Vec<INPUT> = placed.iter().copied()
+                .map(|step| input(step, swapped, tag)).collect();
+            inject(&inputs)
+        },
     )
 }
 
@@ -342,7 +341,7 @@ fn mouse_input(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS, tag: usize
     }
 }
 
-fn input(step: Step, swapped: bool) -> INPUT {
+fn input(step: Step, swapped: bool, tag: usize) -> INPUT {
     let (mut dx, mut dy, mut data) = (0, 0, 0u32);
     let flags = match step {
         Step::MoveTo(to) => {
@@ -380,7 +379,7 @@ fn input(step: Step, swapped: bool) -> INPUT {
             }
         }
     };
-    mouse_input(dx, dy, data, flags, REPLAY_TAG)
+    mouse_input(dx, dy, data, flags, tag)
 }
 
 fn decode(message: u32, data: u32) -> Option<Input> {
@@ -488,11 +487,8 @@ impl Desktop for Screen {
 /// Returns whether to swallow.
 fn handle(message: u32, event: &MSLLHOOKSTRUCT) -> bool {
     // Our own replays are counted, and all injected input passes.
-    if event.dwExtraInfo == REPLAY_TAG
-        || event.dwExtraInfo == TAG
-        || event.flags & LLMHF_INJECTED != 0
-    {
-        return with_core(|core| core.injected(event.dwExtraInfo == REPLAY_TAG)).unwrap_or(false);
+    if event.dwExtraInfo == TAG || event.flags & LLMHF_INJECTED != 0 {
+        return with_core(|core| core.injected_tag(event.dwExtraInfo)).unwrap_or(false);
     }
     let Some(input) = decode(message, event.mouseData) else {
         return false;

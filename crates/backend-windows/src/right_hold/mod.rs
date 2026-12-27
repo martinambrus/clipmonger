@@ -10,6 +10,7 @@ mod hook;
 mod machine;
 mod reach;
 mod shutdown;
+mod watch;
 
 #[cfg(test)]
 mod regression_tests;
@@ -136,7 +137,7 @@ pub(crate) struct Core {
     pending: VecDeque<Action>,
     accepting: bool,
     window: Option<i64>,
-    unseen_replay: usize,
+    replays: watch::ReplayWatch,
     consumed: Vec<Button>,
 }
 
@@ -147,7 +148,7 @@ impl Core {
             pending: VecDeque::new(),
             accepting: false,
             window: None,
-            unseen_replay: 0,
+            replays: watch::ReplayWatch::default(),
             consumed: Vec::new(),
         }
     }
@@ -230,9 +231,10 @@ impl Core {
     }
 
     pub fn expect_replay(&mut self, count: usize) {
-        self.unseen_replay += count;
+        self.replays.expect(count, std::time::Instant::now());
     }
 
+    #[cfg(test)]
     pub fn injected(&mut self, replay: bool) -> bool {
         if replay {
             self.replay_seen();
@@ -240,12 +242,21 @@ impl Core {
         false
     }
 
+    pub fn replay_tag(&self) -> usize {
+        self.replays.tag()
+    }
+
+    pub fn injected_tag(&mut self, tag: usize) -> bool {
+        self.replays.seen(tag);
+        false
+    }
+
     pub fn replay_seen(&mut self) {
-        self.unseen_replay = self.unseen_replay.saturating_sub(1);
+        self.replays.seen(self.replays.tag());
     }
 
     pub fn unseen_replay(&self) -> usize {
-        self.unseen_replay
+        self.replays.unseen()
     }
 
     pub fn sent(&mut self) {
@@ -254,7 +265,7 @@ impl Core {
 
     pub fn replay_result(&mut self, kind: ReplayKind, steps: &[Step], sent: usize) {
         let sent = sent.min(steps.len());
-        self.unseen_replay = self.unseen_replay.saturating_sub(steps.len() - sent);
+        self.replays.refused(steps.len() - sent);
         if sent == steps.len() {
             self.sent();
             return;
@@ -420,6 +431,19 @@ mod tests {
     fn assert_passes(mut core: Core, desktop: Fake) {
         assert!(!press(&mut core, desktop));
         assert!(!core.has_pending());
+    }
+
+    #[test]
+    fn a_lost_replay_does_not_add_to_the_next_replays_count() {
+        let mut core = ready();
+        core.expect_replay(4);
+        assert_eq!(core.unseen_replay(), 4);
+        core.expect_replay(2);
+        assert_eq!(core.unseen_replay(), 2);
+        core.replay_seen();
+        core.replay_seen();
+        assert_eq!(core.unseen_replay(), 0);
+        assert!(shutdown::ready(std::time::Duration::ZERO, false, core.unseen_replay()));
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Controls for foreground UIPI decisions, cached queries and replay receipts.
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::reach::{IntegritySource, Reach};
+use super::watch::ReplayWatch;
 use super::*;
 
 struct Source {
@@ -88,23 +89,40 @@ struct Screen {
 }
 
 impl Desktop for Screen {
-    fn popup_open(&self) -> bool { false }
-    fn full_screen_in_front(&self) -> bool { false }
-    fn window_at(&self, _: Point) -> Option<(i64, bool)> { Some((7, false)) }
+    fn popup_open(&self) -> bool {
+        false
+    }
+    fn full_screen_in_front(&self) -> bool {
+        false
+    }
+    fn window_at(&self, _: Point) -> Option<(i64, bool)> {
+        Some((7, false))
+    }
     fn window_out_of_reach(&self, window: i64) -> bool {
-        self.reach.borrow().pointer_out_of_reach(&Source::new(Some(0x2000)), window)
+        self.reach
+            .borrow()
+            .pointer_out_of_reach(&Source::new(Some(0x2000)), window)
     }
     fn foreground_out_of_reach(&self) -> bool {
-        self.reach.borrow_mut().foreground_out_of_reach(&self.foreground)
+        self.reach
+            .borrow_mut()
+            .foreground_out_of_reach(&self.foreground)
     }
-    fn swapped(&self) -> bool { false }
-    fn button_down(&self, _: Button) -> bool { false }
+    fn swapped(&self) -> bool {
+        false
+    }
+    fn button_down(&self, _: Button) -> bool {
+        false
+    }
 }
 
 #[test]
 fn elevated_foreground_bypasses_the_press_and_release_over_a_normal_window() {
     for level in [Some(0x3000), None] {
-        let screen = Screen { foreground: Source::new(level), reach: RefCell::new(Reach::new(Some(0x2000))) };
+        let screen = Screen {
+            foreground: Source::new(level),
+            reach: RefCell::new(Reach::new(Some(0x2000))),
+        };
         let mut core = Core::new(Point { x: 4, y: 4 });
         core.ready();
         assert!(!core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
@@ -116,7 +134,10 @@ fn elevated_foreground_bypasses_the_press_and_release_over_a_normal_window() {
 
 #[test]
 fn elevated_foreground_cancels_an_earlier_hold_without_a_replay() {
-    let screen = Screen { foreground: Source::new(Some(0x2000)), reach: RefCell::new(Reach::new(Some(0x2000))) };
+    let screen = Screen {
+        foreground: Source::new(Some(0x2000)),
+        reach: RefCell::new(Reach::new(Some(0x2000))),
+    };
     let mut core = Core::new(Point { x: 4, y: 4 });
     core.ready();
     assert!(core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
@@ -133,14 +154,19 @@ fn elevated_foreground_cancels_an_earlier_hold_without_a_replay() {
 
 #[test]
 fn stop_replay_is_rejected_if_foreground_became_elevated() {
-    let screen = Screen { foreground: Source::new(Some(0x2000)), reach: RefCell::new(Reach::new(Some(0x2000))) };
+    let screen = Screen {
+        foreground: Source::new(Some(0x2000)),
+        reach: RefCell::new(Reach::new(Some(0x2000))),
+    };
     let mut core = Core::new(Point::default());
     core.ready();
     assert!(core.mouse_on(&screen, Input::Down(Button::Right), Point::default()));
     core.next_action();
     core.stop_on(&screen);
     assert_eq!(core.next_action(), Some(Action::CancelDelay));
-    let Some(Action::Replay(kind, steps)) = core.next_action() else { panic!("expected stop replay") };
+    let Some(Action::Replay(kind, steps)) = core.next_action() else {
+        panic!("expected stop replay")
+    };
     // Focus changes even after stop was requested, before the pending send.
     screen.foreground.foreground.set(Some(12));
     screen.foreground.level.set(Some(0x3000));
@@ -149,5 +175,22 @@ fn stop_replay_is_rejected_if_foreground_became_elevated() {
     assert!(core.mouse_on(&screen, Input::Up(Button::Right), Point::default()));
     assert!(!core.owes_release());
     assert!(shutdown::ready(Duration::ZERO, false, core.unseen_replay()));
+}
+
+#[test]
+fn late_callbacks_from_a_lost_replay_cannot_complete_a_new_replay() {
+    let mut watch = ReplayWatch::default();
+    let now = Instant::now();
+    let old = watch.expect(4, now);
+    let new = watch.expect(2, now);
+    assert_ne!(old, new);
+    watch.seen(old);
+    watch.seen(old);
+    assert_eq!(watch.unseen(), 2);
+    watch.seen(new);
+    watch.seen(new);
+    assert_eq!(watch.unseen(), 0);
+    watch.seen(new);
+    assert_eq!(watch.unseen(), 0);
 }
 
