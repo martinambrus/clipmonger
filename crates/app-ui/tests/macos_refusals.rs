@@ -32,3 +32,8 @@ fn backend_accessibility_clipboard_refusal_matches_the_catalog() {
         &format!("{NEEDS_ACCESSIBILITY}{ACCESSIBILITY_CLIPBOARD_SUFFIX}"),
     );
 }
+
+#[test]
+fn backend_accessibility_refusal_without_clipboard_matches_the_catalog() {
+    assert_catalog("paste.macos_accessibility", NEEDS_ACCESSIBILITY);
+}

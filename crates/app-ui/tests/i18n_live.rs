@@ -35,6 +35,7 @@ name = "Skúška"
 "popup.fact_size" = "{zle}"
 "paste.manual" = "Skopírované"
 "paste.macos_accessibility_clipboard" = "Povoľte prístupnosť; vložte klip pomocou Cmd+V"
+"paste.macos_accessibility" = "Povoľte prístupnosť"
 "paste.macos_secure_input" = "Zabezpečený vstup"
 "paste.macos_secure_clipboard" = "Vložte klip pomocou Cmd+V"
 "#,
@@ -74,6 +75,7 @@ name = "Skúška"
             "paste.macos_accessibility_clipboard",
             "Povoľte prístupnosť; vložte klip pomocou Cmd+V",
         ),
+        ("paste.macos_accessibility", "Povoľte prístupnosť"),
         ("paste.macos_secure_input", "Zabezpečený vstup"),
         ("paste.macos_secure_clipboard", "Vložte klip pomocou Cmd+V"),
     ] {
