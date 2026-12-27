@@ -4,12 +4,22 @@ use std::time::Duration;
 pub(super) const REPLAY_WAIT: Duration = Duration::from_millis(500);
 pub(super) const RELEASE_GRACE: Duration = Duration::from_secs(5);
 
-pub(super) fn ready(elapsed: Duration, owes_release: bool, unseen: usize) -> bool {
-    if owes_release {
-        elapsed >= RELEASE_GRACE
-    } else {
-        unseen == 0 || elapsed >= REPLAY_WAIT
+pub(super) fn ready(
+    elapsed: Duration,
+    owes_release: bool,
+    unseen: usize,
+    passing_press: bool,
+) -> bool {
+    if unseen > 0 {
+        return elapsed >= REPLAY_WAIT && !passing_press && !owes_release;
     }
+    !owes_release || elapsed >= RELEASE_GRACE
+}
+
+/// The caller may return after this deadline, but an active sender or an
+/// unacknowledged held press still owns the installed hook.
+pub(super) fn timed_out(elapsed: Duration, unseen: usize, sending: bool) -> bool {
+    elapsed >= REPLAY_WAIT && (unseen > 0 || sending)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +75,7 @@ mod tests {
     #[test]
     fn fix3_hook_pump_drains_inserted_replays_through_injected_callbacks() {
         use super::super::{
+            finish_replay,
             machine::{Point, ReplayKind, Step},
             replay, Core,
         };
@@ -73,14 +84,21 @@ mod tests {
             let core = RefCell::new(Core::new(Point::default()));
             let steps = [Step::MoveTo(Point::default()); 2];
             assert_eq!(
-                replay(
-                    steps.len(),
+                finish_replay(
+                    replay(
+                        steps.len(),
+                        |progress| core.borrow_mut().replay_progress(
+                            ReplayKind::Queued,
+                            &steps,
+                            progress
+                        ),
+                        move || sent,
+                    ),
                     |progress| core.borrow_mut().replay_progress(
                         ReplayKind::Queued,
                         &steps,
                         progress
                     ),
-                    || sent
                 ),
                 sent == 2
             );
@@ -106,12 +124,12 @@ mod tests {
                 );
                 assert_eq!(core.unseen_replay(), remaining);
                 assert_eq!(
-                    ready(Duration::ZERO, false, core.unseen_replay()),
+                    ready(Duration::ZERO, false, core.unseen_replay(), false),
                     remaining == 0
                 );
             }
             assert_eq!(idles.get(), sent);
-            assert!(ready(Duration::ZERO, false, core.unseen_replay()));
+            assert!(ready(Duration::ZERO, false, core.unseen_replay(), false));
         }
     }
 
@@ -160,23 +178,31 @@ mod tests {
 
     #[test]
     fn stop_waits_for_the_tagged_replay_before_unhooking() {
-        assert!(!ready(Duration::ZERO, false, 2));
-        assert!(!ready(REPLAY_WAIT / 2, false, 1));
-        assert!(ready(REPLAY_WAIT / 2, false, 0));
+        assert!(!ready(Duration::ZERO, false, 2, true));
+        assert!(!ready(REPLAY_WAIT / 2, false, 1, true));
+        assert!(ready(REPLAY_WAIT / 2, false, 0, true));
     }
+    #[test]
+    fn unseen_replay_timeout_keeps_the_hook_for_the_held_press() {
+        assert!(!ready(REPLAY_WAIT, false, 1, true));
+        assert!(!ready(RELEASE_GRACE * 2, false, 1, true));
+    }
+
     #[test]
     fn missing_replay_and_release_have_bounded_waits() {
         assert!(!ready(
             REPLAY_WAIT.checked_sub(Duration::from_millis(1)).unwrap(),
             false,
-            1
+            1,
+            false
         ));
-        assert!(ready(REPLAY_WAIT, false, 1));
+        assert!(ready(REPLAY_WAIT, false, 1, false));
         assert!(!ready(
             RELEASE_GRACE.checked_sub(Duration::from_millis(1)).unwrap(),
             true,
-            0
+            0,
+            false
         ));
-        assert!(ready(RELEASE_GRACE, true, 0));
+        assert!(ready(RELEASE_GRACE, true, 0, false));
     }
 }

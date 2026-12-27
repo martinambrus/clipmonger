@@ -122,16 +122,54 @@ pub(super) enum ReplayProgress {
     Finished(usize),
 }
 
-/// Count inserted input before waiting for its callbacks, discounting refusals.
+/// Register callbacks before starting injection on a separate thread. The hook
+/// owner must keep pumping until `finished`, then account for refused input.
 pub(super) fn replay(
     count: usize,
     mut progress: impl FnMut(ReplayProgress),
-    inject: impl FnOnce() -> usize,
-) -> bool {
+    inject: impl FnOnce() -> usize + Send + 'static,
+) -> Replay {
     progress(ReplayProgress::Expected(count));
-    let sent = inject();
-    progress(ReplayProgress::Finished(sent));
-    sent == count
+    Replay {
+        count,
+        thread: std::thread::Builder::new()
+            .name("right-hold-replay".into())
+            .spawn(inject)
+            .ok(),
+    }
+}
+
+pub(super) struct Replay {
+    count: usize,
+    thread: Option<std::thread::JoinHandle<usize>>,
+}
+
+impl Replay {
+    pub fn finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(std::thread::JoinHandle::is_finished)
+    }
+
+    /// Called only after `finished`, so joining cannot block hook dispatch.
+    pub fn finish(self, mut progress: impl FnMut(ReplayProgress)) -> bool {
+        let sent = self.thread.map_or(0, |thread| thread.join().unwrap_or(0));
+        progress(ReplayProgress::Finished(sent));
+        sent == self.count
+    }
+}
+
+#[cfg(test)]
+fn finish_replay(replay: Replay, progress: impl FnMut(ReplayProgress)) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !replay.finished() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replay worker did not finish"
+        );
+        std::thread::yield_now();
+    }
+    replay.finish(progress)
 }
 
 /// The hook's state, without the operating system.
@@ -341,6 +379,12 @@ impl Core {
 
     pub fn next_action(&mut self) -> Option<Action> {
         self.pending.pop_front()
+    }
+
+    /// A replayed press still has its physical release to come. Retain the hook
+    /// if its injected down has not been acknowledged at the replay deadline.
+    pub fn passing_press(&self) -> bool {
+        matches!(self.machine.state(), State::Passing)
     }
 
     /// A consumed hold keeps the hook swallowing until release or the stop grace expires.
@@ -781,15 +825,151 @@ mod tests {
     }
 
     #[test]
+    fn replay_injection_runs_off_the_hook_thread() {
+        let hook_thread = std::thread::current().id();
+        let replay = replay(
+            1,
+            |_| {},
+            move || usize::from(std::thread::current().id() != hook_thread),
+        );
+        assert!(finish_replay(replay, |_| {}));
+    }
+
+    #[test]
+    fn hook_can_dispatch_callbacks_and_queue_release_while_sender_is_busy() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        actions(&mut core);
+        let steps = [Step::Down(Button::Right)];
+        let (resume, wait) = std::sync::mpsc::channel();
+        let replay = replay(
+            1,
+            |progress| core.replay_progress(ReplayKind::Press, &steps, progress),
+            move || {
+                wait.recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                1
+            },
+        );
+        assert!(!replay.finished());
+        assert_eq!(core.unseen_replay(), 1);
+        assert!(!core.injected(true));
+        assert_eq!(core.unseen_replay(), 0);
+        assert!(shutdown::timed_out(
+            shutdown::REPLAY_WAIT,
+            core.unseen_replay(),
+            !replay.finished()
+        ));
+        assert!(!shutdown::timed_out(
+            shutdown::REPLAY_WAIT / 2,
+            core.unseen_replay(),
+            !replay.finished()
+        ));
+        assert!(core.mouse(UP, AT, Press::default()));
+        resume.send(()).unwrap();
+        assert!(finish_replay(replay, |progress| core.replay_progress(
+            ReplayKind::Press,
+            &steps,
+            progress
+        )));
+        assert!(matches!(
+            actions(&mut core).as_slice(),
+            [Action::Replay(ReplayKind::Queued, _)]
+        ));
+    }
+
+    #[test]
+    fn failed_sender_retires_the_replay_and_consumes_its_release() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        actions(&mut core);
+        let steps = [Step::Down(Button::Right)];
+        let replay = replay(
+            1,
+            |progress| core.replay_progress(ReplayKind::Press, &steps, progress),
+            || panic!("sender failed"),
+        );
+        assert!(!finish_replay(replay, |progress| core.replay_progress(
+            ReplayKind::Press,
+            &steps,
+            progress
+        )));
+        assert_eq!(core.unseen_replay(), 0);
+        assert!(core.owes_release());
+        assert!(core.mouse(UP, AT, Press::default()));
+        assert!(!core.owes_release());
+    }
+
+    #[test]
+    fn timeout_retains_an_unseen_press_until_its_physical_release() {
+        let mut core = ready();
+        press(&mut core, OTHER);
+        actions(&mut core);
+        core.stop();
+        actions(&mut core);
+        let steps = [Step::Down(Button::Right)];
+        core.expect_replay(1);
+        core.replay_result(ReplayKind::Press, &steps, 1);
+        assert!(core.passing_press());
+        assert!(shutdown::timed_out(
+            shutdown::REPLAY_WAIT,
+            core.unseen_replay(),
+            false
+        ));
+        assert!(!shutdown::timed_out(shutdown::REPLAY_WAIT, 0, false));
+        assert!(!shutdown::ready(
+            shutdown::REPLAY_WAIT,
+            core.owes_release(),
+            core.unseen_replay(),
+            core.passing_press()
+        ));
+        assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(!core.passing_press());
+        assert!(shutdown::ready(
+            shutdown::REPLAY_WAIT,
+            core.owes_release(),
+            core.unseen_replay(),
+            core.passing_press()
+        ));
+        assert!(!core.mouse(DOWN, AT, Press::default()));
+        assert!(!core.accepting());
+    }
+
+    #[test]
+    fn stop_replay_plan_keeps_the_press_when_the_pointer_has_not_moved() {
+        let mut core = ready();
+        assert!(press(&mut core, OTHER));
+        actions(&mut core);
+        core.stop();
+        let queued = actions(&mut core);
+        let Action::Replay(ReplayKind::Press, steps) = &queued[1] else {
+            panic!("expected a held press")
+        };
+        assert_eq!(machine::place(steps, Some(AT)), [Step::Down(Button::Right)]);
+        assert!(core.mouse(UP, AT, Press::default()));
+        assert!(matches!(
+            actions(&mut core).as_slice(),
+            [Action::Replay(ReplayKind::Queued, _)]
+        ));
+    }
+
+    #[test]
     fn fix2_replay_counts_inserted_events_and_callbacks_but_not_refusals() {
         for sent in 0..=2 {
             let mut core = ready();
             let steps = [Step::MoveTo(AT), Step::MoveTo(AT)];
             assert_eq!(
-                replay(
-                    steps.len(),
+                finish_replay(
+                    replay(
+                        steps.len(),
+                        |progress| core.replay_progress(ReplayKind::Queued, &steps, progress),
+                        move || sent,
+                    ),
                     |progress| core.replay_progress(ReplayKind::Queued, &steps, progress),
-                    || sent
                 ),
                 sent == 2
             );

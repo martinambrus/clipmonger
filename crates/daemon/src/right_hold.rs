@@ -1,6 +1,7 @@
 //! Holding the right mouse button opens the popup for the window under the
-//! pointer (Windows only). The mouse hook exists only while the setting is on:
-//! a thread of its own installs and removes it and acts on what it reports.
+//! pointer (Windows only). A thread of its own installs and removes the hook
+//! and acts on what it reports. A stopped hook may remain in pass-through
+//! until a press whose replay timed out ends.
 
 // Only Windows has a hook; the rest runs under the tests everywhere.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -16,8 +17,9 @@ use clipmonger_core::config::PopupConfig;
 
 use crate::DaemonState;
 
-/// Dropping the hook waits up to 500 ms for a replay, or five seconds for a
-/// consumed release. Daemon quit also waits: `Control::stop` joins that thread.
+/// Dropping the hook waits up to 500 ms for replay acknowledgement, or five
+/// seconds for a consumed release. An unseen press keeps its hook thread alive
+/// after that wait. Daemon quit also waits for the guard to drop.
 pub(crate) type Guard = Box<dyn Any + Send>;
 
 /// Installs the hook with a delay; the closure runs on the hook's thread. The
@@ -168,7 +170,8 @@ fn run(
                     clipmonger_backend_windows::right_hold::stop_notice("settings.right_hold.off");
                 }
                 settings = next;
-                // The old hook goes first: there are never two.
+                // Stop accepting holds before installing a replacement. A timed-out
+                // old hook may still pass the rest of its press through.
                 hook = None;
                 clipmonger_backend_windows::right_hold::trace::flush();
                 if !settings.enabled {

@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -39,7 +39,7 @@ use super::shutdown::{Message, Read};
 use super::{trace, trace_windows, Core, Desktop, Event, Fronted, Held};
 use crate::window_rect::SHELL_CLASSES;
 
-/// Marks the events the hook thread injects ("RHLD").
+/// Marks this hook's injected events ("RHLD").
 const TAG: usize = 0x5248_4C44;
 const REPLAY_TAG: usize = TAG + 1;
 static BATCH: AtomicU64 = AtomicU64::new(1);
@@ -59,10 +59,12 @@ fn with_core<T>(f: impl FnOnce(&mut Core) -> T) -> Option<T> {
 }
 
 /// Dropping the hook hands back a pending press and waits for replay delivery
-/// or a consumed hold's release, within the shutdown limits.
+/// or a consumed hold's release. An unseen replay timeout leaves the thread
+/// pumping until that press ends, without blocking the caller.
 pub struct Hook {
     id: u32,
     thread: Option<JoinHandle<()>>,
+    stopped: Receiver<()>,
 }
 
 /// `events` runs on the hook thread and must only hand the event on.
@@ -76,14 +78,16 @@ pub fn install(
 ) -> Result<Hook, &'static str> {
     let delay = u32::try_from(delay.as_millis()).unwrap_or(u32::MAX);
     let (ready, started) = channel();
+    let (stopped, finished) = channel();
     let thread = thread::Builder::new()
         .name("right-hold".into())
-        .spawn(move || run(delay, &events, &ready))
+        .spawn(move || run(delay, &events, &ready, &stopped))
         .map_err(|_| "thread")?;
     match started.recv() {
         Ok(Ok(id)) => Ok(Hook {
             id,
             thread: Some(thread),
+            stopped: finished,
         }),
         Ok(Err(class)) => {
             let _ = thread.join();
@@ -117,7 +121,12 @@ impl Drop for Hook {
         let posted =
             !thread.is_finished() && unsafe { PostThreadMessageW(self.id, WM_STOP, 0, 0) } != 0;
         // Without the message the thread would never end.
-        if posted || thread.is_finished() {
+        if posted {
+            // Disconnection means the loop ended. A value means a timeout:
+            // the hook thread owns the remaining press and must keep pumping.
+            let _ = self.stopped.recv();
+        }
+        if thread.is_finished() {
             let _ = thread.join();
         }
     }
@@ -164,7 +173,12 @@ fn read_message(msg: &mut MSG, stopping: bool, events: &impl Fn(Event)) -> Messa
 
 // Keep the diagnostic points beside the original shutdown control flow.
 #[allow(clippy::too_many_lines)]
-fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static str>>) {
+fn run(
+    delay: u32,
+    events: &impl Fn(Event),
+    ready: &Sender<Result<u32, &'static str>>,
+    stopped: &Sender<()>,
+) {
     crate::pointer::init_thread();
     // SAFETY: MSG is plain data, valid when zeroed.
     let mut msg: MSG = unsafe { zeroed() };
@@ -182,7 +196,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     // SAFETY: `callback` has the hook signature and lives as long as the program.
     let hook = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(callback), module, 0) };
     trace::record(format_args!(
-        "event=hook_install hwnd={:#x} error={}",
+        "event=hook_install hwnd={:#x} thread={thread} error={}",
         hook as usize,
         // SAFETY: reads thread-local error immediately after the install call.
         unsafe { GetLastError() }
@@ -199,9 +213,11 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
     let mut stopping: Option<Instant> = None;
     let mut replay_reported = false;
     let mut wait_started = false;
+    let mut retained = false;
+    let mut sending: Option<Sending> = None;
     loop {
         let was_stopping = stopping.is_some();
-        let message = read_message(&mut msg, was_stopping, events);
+        let message = read_message(&mut msg, was_stopping || sending.is_some(), events);
         if was_stopping {
             with_core(|core| {
                 core.trace_state(format_args!(
@@ -227,11 +243,28 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             }
             Message::Run => {}
         }
-        // Injected input reaches the hook later through this thread's message
-        // loop, after SendInput returns (LowLevelMouseProc delivery).
-        while let Some((action, window)) =
-            with_core(|core| core.next_action().map(|a| (a, core.window()))).flatten()
+        // Keep dispatching LowLevelMouseProc while the worker is in SendInput.
+        // Do not start another replay until it returns: queued physical input
+        // must stay behind the replay that caused it to be swallowed.
+        if sending
+            .as_ref()
+            .is_some_and(|sending| sending.replay.finished())
         {
+            let sent = sending.take().expect("finished replay").finish();
+            if !sent && !replay_reported {
+                replay_reported = true;
+                events(Event::Failed {
+                    operation: "replay",
+                    class: "blocked",
+                });
+            }
+        }
+        while sending.is_none() {
+            let Some((action, window)) =
+                with_core(|core| core.next_action().map(|a| (a, core.window()))).flatten()
+            else {
+                break;
+            };
             match action {
                 Action::StartDelay(press) => {
                     kill(&mut timer);
@@ -247,14 +280,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                 }
                 Action::CancelDelay => kill(&mut timer),
                 Action::Replay(kind, steps) => {
-                    let sent = send(kind, &steps);
-                    if !sent && !replay_reported {
-                        replay_reported = true;
-                        events(Event::Failed {
-                            operation: "replay",
-                            class: "blocked",
-                        });
-                    }
+                    sending = Some(send(kind, &steps));
                 }
                 Action::Open(at) => {
                     // This process then has the last input, so it may set the
@@ -285,9 +311,36 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                     ));
                 });
             }
-            let (owes_release, unseen) =
-                with_core(|core| (core.owes_release(), core.unseen_replay())).unwrap_or_default();
-            if super::shutdown::ready(started.elapsed(), owes_release, unseen) {
+            let (owes_release, unseen, passing_press, pending) = with_core(|core| {
+                (
+                    core.owes_release(),
+                    core.unseen_replay(),
+                    core.passing_press(),
+                    core.has_pending(),
+                )
+            })
+            .unwrap_or_default();
+            if !retained && super::shutdown::timed_out(started.elapsed(), unseen, sending.is_some())
+            {
+                retained = true;
+                if !replay_reported {
+                    replay_reported = true;
+                    events(Event::Failed {
+                        operation: "replay",
+                        class: "timeout",
+                    });
+                }
+                with_core(|core| {
+                    core.trace_state(format_args!("event=hook_retain reason=replay_timeout"));
+                });
+                // The caller can finish disabling the setting. This thread
+                // stays alive to pass the release and any late replay callback.
+                let _ = stopped.send(());
+            }
+            if sending.is_none()
+                && !pending
+                && super::shutdown::ready(started.elapsed(), owes_release, unseen, passing_press)
+            {
                 let result = if owes_release {
                     "release_grace_timeout"
                 } else if unseen > 0 {
@@ -302,12 +355,6 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
                     ));
                 });
                 trace_windows::snapshot("wait.end", None);
-                if unseen > 0 && !replay_reported {
-                    events(Event::Failed {
-                        operation: "replay",
-                        class: "timeout",
-                    });
-                }
                 break;
             }
         }
@@ -344,9 +391,33 @@ fn pointer() -> Option<Point> {
     (unsafe { GetCursorPos(&raw mut at) } != 0).then_some(Point { x: at.x, y: at.y })
 }
 
-/// Injects the steps as one batch, which other input cannot split, each at the
-/// point where it happened.
-fn send(kind: ReplayKind, steps: &[Step]) -> bool {
+/// One worker at a time; all Core accounting stays on the hook owner.
+struct Sending {
+    kind: ReplayKind,
+    steps: Vec<Step>,
+    batch: u64,
+    replay: super::Replay,
+}
+
+impl Sending {
+    fn finish(self) -> bool {
+        self.replay.finish(|progress| {
+            replay_progress(self.kind, &self.steps, self.batch, progress);
+        })
+    }
+}
+
+fn replay_progress(kind: ReplayKind, steps: &[Step], batch: u64, progress: super::ReplayProgress) {
+    with_core(|core| {
+        core.replay_progress(kind, steps, progress);
+        core.trace_state(format_args!(
+            "event=replay_progress batch={batch} kind={kind:?} progress={progress:?}"
+        ));
+    });
+}
+
+/// Injects the steps as one batch on a worker while the hook owner pumps.
+fn send(kind: ReplayKind, steps: &[Step]) -> Sending {
     let swapped = metric(SM_SWAPBUTTON) != 0;
     let cursor = pointer();
     let batch = BATCH.fetch_add(1, Ordering::Relaxed);
@@ -358,18 +429,20 @@ fn send(kind: ReplayKind, steps: &[Step]) -> bool {
         .copied()
         .map(|step| input(step, swapped))
         .collect();
-    super::replay(
+    let replay = super::replay(
         inputs.len(),
-        |progress| {
-            with_core(|core| {
-                core.replay_progress(kind, &placed, progress);
-                core.trace_state(format_args!(
-                    "event=replay_progress batch={batch} kind={kind:?} progress={progress:?}"
-                ));
-            });
+        |progress| replay_progress(kind, &placed, batch, progress),
+        move || {
+            crate::pointer::init_thread();
+            inject(&inputs, batch, "replay")
         },
-        || inject(&inputs, batch, "replay"),
-    )
+    );
+    Sending {
+        kind,
+        steps: placed,
+        batch,
+        replay,
+    }
 }
 
 fn trace_steps(
@@ -414,12 +487,12 @@ fn inject(inputs: &[INPUT], batch: u64, reason: &'static str) -> usize {
                 mouse.dx, mouse.dy, mouse.mouseData, mouse.dwFlags, mouse.dwExtraInfo, mouse.dwExtraInfo == REPLAY_TAG));
         }
         trace_windows::snapshot("send_input.before", None);
-        with_core(|core| {
-            core.trace_state(format_args!(
-                "event=send_input_begin batch={batch} reason={reason} count={count} cursor={:?}",
-                pointer()
-            ));
-        });
+        // SAFETY: no arguments; identifies the injection thread in the trace.
+        let thread = unsafe { GetCurrentThreadId() };
+        trace::record(format_args!(
+            "event=send_input_begin batch={batch} reason={reason} count={count} thread={thread} cursor={:?} core={:?}",
+            pointer(), with_core(|core| core.snapshot())
+        ));
         // SAFETY: reset this thread's diagnostic error before SendInput.
         unsafe { SetLastError(0) };
     }
@@ -428,9 +501,7 @@ fn inject(inputs: &[INPUT], batch: u64, reason: &'static str) -> usize {
     // SAFETY: read before any subsequent Win32 query can overwrite it.
     let error = unsafe { GetLastError() };
     if tracing {
-        with_core(|core| {
-            core.trace_state(format_args!("event=send_input_end batch={batch} reason={reason} requested={count} returned={sent} error={error} cursor={:?}", pointer()));
-        });
+        trace::record(format_args!("event=send_input_end batch={batch} reason={reason} requested={count} returned={sent} error={error} cursor={:?} core={:?}", pointer(), with_core(|core| core.snapshot())));
         trace_windows::snapshot("send_input.after", None);
     }
     usize::try_from(sent).unwrap_or_default()
