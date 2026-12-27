@@ -317,3 +317,56 @@ fn unknown_own_integrity_reports_one_count_only_warning_at_startup() {
     let _known = Reach::start(Some(0x2000), &|event| events.borrow_mut().push(event));
     assert_eq!(events.borrow().len(), 1);
 }
+
+#[test]
+fn a_foreground_that_becomes_elevated_during_the_delay_replays_a_click_without_opening() {
+    for level in [Some(0x3000), None] {
+        let screen = Screen {
+            foreground: Source::new(Some(0x2000)),
+            reach: RefCell::new(Reach::new(Some(0x2000))),
+        };
+        let mut core = Core::new(Point { x: 4, y: 4 });
+        core.ready();
+        let at = Point { x: 20, y: 30 };
+        assert!(core.mouse_on(&screen, Input::Down(Button::Right), at));
+        assert_eq!(core.next_action(), Some(Action::StartDelay(1)));
+        screen.foreground.foreground.set(Some(12));
+        screen.foreground.level.set(level);
+        core.delay_elapsed_on(&screen, 1);
+        assert!(
+            !core.has_pending(),
+            "no popup or premature press replay for this hold"
+        );
+        assert!(
+            !core.owes_release(),
+            "the press is still a click, not a consumed popup hold"
+        );
+        // Even if focus returns, this press must never open the popup.
+        screen.foreground.foreground.set(Some(13));
+        screen.foreground.level.set(Some(0x2000));
+        core.delay_elapsed_on(&screen, 1);
+        assert!(!core.has_pending());
+        assert!(core.mouse_on(&screen, Input::Up(Button::Right), at));
+        assert_eq!(core.next_action(), Some(Action::CancelDelay));
+        assert_eq!(
+            core.next_action(),
+            Some(Action::Replay(
+                ReplayKind::Click,
+                vec![
+                    Step::MoveTo(at),
+                    Step::Down(Button::Right),
+                    Step::MoveTo(at),
+                    Step::Up(Button::Right)
+                ]
+            ))
+        );
+        assert!(!core.has_pending());
+        // The next press can hold normally again; a stale timer cannot block it.
+        assert!(core.mouse_on(&screen, Input::Down(Button::Right), at));
+        assert_eq!(core.next_action(), Some(Action::StartDelay(2)));
+        core.delay_elapsed_on(&screen, 1);
+        assert!(!core.has_pending());
+        core.delay_elapsed_on(&screen, 2);
+        assert_eq!(core.next_action(), Some(Action::Open(at)));
+    }
+}

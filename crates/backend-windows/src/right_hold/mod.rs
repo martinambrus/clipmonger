@@ -144,6 +144,7 @@ pub(crate) struct Core {
     window: Option<i64>,
     replays: watch::ReplayWatch,
     consumed: Vec<Button>,
+    popup_blocked: Option<u64>,
 }
 
 impl Core {
@@ -155,6 +156,7 @@ impl Core {
             window: None,
             replays: watch::ReplayWatch::default(),
             consumed: Vec::new(),
+            popup_blocked: None,
         }
     }
 
@@ -221,6 +223,19 @@ impl Core {
         let decision = self.machine.mouse(input, at, self.accepting && press.hold);
         self.pending.extend(decision.actions);
         decision.swallow
+    }
+
+    /// Focus may have changed since the press. Keep a blocked hold as a click
+    /// until release; returning focus must not open it later for this press.
+    pub fn delay_elapsed_on(&mut self, desktop: &impl Desktop, press: u64) {
+        if matches!(self.machine.state(), State::Held { press: held, .. } if held == press)
+            && desktop.foreground_out_of_reach()
+        {
+            self.popup_blocked = Some(press);
+        }
+        if self.popup_blocked != Some(press) {
+            self.delay_elapsed(press);
+        }
     }
 
     pub fn delay_elapsed(&mut self, press: u64) {

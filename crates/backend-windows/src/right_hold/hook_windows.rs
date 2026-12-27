@@ -227,7 +227,7 @@ impl super::Runtime for NativeRuntime {
         unsafe { KillTimer(null_mut(), id) };
     }
     fn elapsed(&self, press: u64) {
-        with_core(|core| core.delay_elapsed(press));
+        with_core(|core| core.delay_elapsed_on(&Screen, press));
     }
     fn send(&self, kind: ReplayKind, steps: &[Step]) -> bool {
         send(kind, steps)
