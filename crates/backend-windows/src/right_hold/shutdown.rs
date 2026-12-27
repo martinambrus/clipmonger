@@ -94,9 +94,9 @@ mod tests {
                         &mut core,
                         |_| panic!("shutdown must not block awaiting posted messages"),
                         |core| {
-                            assert!(!core.injected(false));
+                            assert!(!core.injected_tag(0));
                             assert_eq!(core.unseen_replay(), remaining + 1);
-                            assert!(!core.injected(true));
+                            assert!(!core.injected_tag(core.replay_tag()));
                             Read::Empty
                         },
                         || idles.set(idles.get() + 1),

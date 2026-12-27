@@ -236,14 +236,6 @@ impl Core {
         self.replays.expect(count, std::time::Instant::now());
     }
 
-    #[cfg(test)]
-    pub fn injected(&mut self, replay: bool) -> bool {
-        if replay {
-            self.replay_seen();
-        }
-        false
-    }
-
     /// All batches still awaiting callbacks share the stop's bounded wait.
     pub fn shutdown_ready(&self, elapsed: std::time::Duration) -> bool {
         shutdown::ready(
@@ -272,11 +264,6 @@ impl Core {
     pub fn injected_tag(&mut self, tag: usize) -> bool {
         self.replays.seen(tag);
         false
-    }
-
-    #[cfg(test)]
-    pub fn replay_seen(&mut self) {
-        self.replays.seen(self.replays.tag());
     }
 
     #[cfg(test)]
@@ -411,8 +398,11 @@ mod tests {
         fn window_at(&self, _: Point) -> Option<(i64, bool)> {
             self.window
         }
-        fn window_out_of_reach(&self, _: i64) -> bool {
-            self.we_elevated != Some(true) && self.elevated != Some(false)
+        fn window_out_of_reach(&self, window: i64) -> bool {
+            let own = self
+                .we_elevated
+                .map(|high| if high { 0x3000 } else { 0x2000 });
+            reach::Reach::new(own).pointer_out_of_reach(self, window)
         }
         fn foreground_out_of_reach(&self) -> bool {
             false
@@ -422,6 +412,18 @@ mod tests {
         }
         fn button_down(&self, button: Button) -> bool {
             self.down.contains(&button)
+        }
+    }
+
+    impl reach::IntegritySource for Fake {
+        fn foreground(&self) -> Option<i64> {
+            None
+        }
+        fn process_id(&self, _: i64) -> Option<u32> {
+            Some(1)
+        }
+        fn level(&self, _: u32) -> Option<u32> {
+            self.elevated.map(|high| if high { 0x3000 } else { 0x2000 })
         }
     }
 
@@ -465,14 +467,11 @@ mod tests {
         assert_eq!(core.unseen_replay(), 4);
         core.expect_replay(2);
         assert_eq!(core.unseen_replay(), 2);
-        core.replay_seen();
-        core.replay_seen();
+        core.injected_tag(core.replay_tag());
+        core.injected_tag(core.replay_tag());
         assert_eq!(core.unseen_replay(), 0);
-        assert!(shutdown::ready(
-            std::time::Duration::ZERO,
-            false,
-            core.unseen_replay()
-        ));
+        assert!(core.replay_waiting());
+        assert!(!core.shutdown_ready(std::time::Duration::ZERO));
     }
 
     #[test]
@@ -579,7 +578,7 @@ mod tests {
             core.expect_replay(steps.len());
             core.replay_result(ReplayKind::Press, steps, sent);
             for _ in 0..sent {
-                core.replay_seen();
+                core.injected_tag(core.replay_tag());
             }
             assert_eq!(
                 core.unseen_replay(),
@@ -623,7 +622,7 @@ mod tests {
         let steps = [Step::Down(Button::Right), Step::Up(Button::Right)];
         core.expect_replay(steps.len());
         core.replay_result(ReplayKind::Click, &steps, 1);
-        core.replay_seen();
+        core.injected_tag(core.replay_tag());
         assert_eq!(core.unseen_replay(), 0);
         assert_eq!(
             actions(&mut core),
@@ -648,7 +647,7 @@ mod tests {
         core.expect_replay(steps.len());
         core.replay_result(ReplayKind::Press, steps, steps.len());
         for _ in steps {
-            core.replay_seen();
+            core.injected_tag(core.replay_tag());
         }
         assert!(matches!(
             actions(&mut core).as_slice(),
@@ -824,10 +823,10 @@ mod tests {
                 sent == 2
             );
             assert_eq!(core.unseen_replay(), sent);
-            assert!(!core.injected(false));
+            assert!(!core.injected_tag(0));
             assert_eq!(core.unseen_replay(), sent);
             for _ in 0..sent {
-                assert!(!core.injected(true));
+                assert!(!core.injected_tag(core.replay_tag()));
             }
             assert_eq!(core.unseen_replay(), 0);
         }
@@ -886,6 +885,21 @@ mod tests {
         assert!(!core.owes_release());
         core.delay_elapsed(1);
         assert!(!core.mouse(UP, AT, Press::default()));
+        assert!(!core.has_pending());
+    }
+
+    #[test]
+    fn an_elevated_process_bypasses_an_unknown_window() {
+        let mut core = ready();
+        let desktop = Fake {
+            we_elevated: Some(true),
+            elevated: None,
+            ..OTHER
+        };
+        assert!(
+            !press(&mut core, desktop),
+            "the fake must use the production reach rule for unknown targets"
+        );
         assert!(!core.has_pending());
     }
 
