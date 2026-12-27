@@ -1,5 +1,5 @@
 //! Receipts for individual `SendInput` batches. Late callbacks belong only to
-//! their original batch, and an older missing batch cannot delay a later stop.
+//! their original batch. Shutdown waits for all outstanding receipts within its cap.
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -71,6 +71,7 @@ impl ReplayWatch {
             .sum()
     }
 
+    #[cfg(test)]
     pub fn unseen(&self) -> usize {
         self.receipts
             .back()

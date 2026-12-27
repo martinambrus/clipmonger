@@ -256,9 +256,7 @@ fn run(delay: u32, events: &impl Fn(Event), ready: &Sender<Result<u32, &'static 
             events(Event::ReplayUnseen { count: unseen });
         }
         if let Some(started) = stopping {
-            let (owes_release, unseen) =
-                with_core(|core| (core.owes_release(), core.unseen_replay())).unwrap_or_default();
-            if super::shutdown::ready(started.elapsed(), owes_release, unseen) {
+            if with_core(|core| core.shutdown_ready(started.elapsed())).unwrap_or(true) {
                 break;
             }
         }

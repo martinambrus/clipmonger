@@ -245,6 +245,15 @@ impl Core {
         false
     }
 
+    /// All batches still awaiting callbacks share the stop's bounded wait.
+    pub fn shutdown_ready(&self, elapsed: std::time::Duration) -> bool {
+        shutdown::ready(
+            elapsed,
+            self.owes_release(),
+            usize::from(self.replay_waiting()),
+        )
+    }
+
     pub fn replay_waiting(&self) -> bool {
         self.replays.waiting()
     }
@@ -271,6 +280,7 @@ impl Core {
         self.replays.seen(self.replays.tag());
     }
 
+    #[cfg(test)]
     pub fn unseen_replay(&self) -> usize {
         self.replays.unseen()
     }

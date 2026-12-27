@@ -232,3 +232,38 @@ fn refused_and_fully_seen_replays_never_warn_or_hold_shutdown() {
     watch.seen(id);
     assert_eq!(watch.expire(now + shutdown::REPLAY_WAIT), 0);
 }
+
+#[test]
+fn shutdown_waits_for_older_receipts_after_the_newest_batch_is_refused() {
+    for refused in [false, true] {
+        let mut core = Core::new(Point::default());
+        core.expect_replay(2);
+        let old = core.replay_tag();
+        core.expect_replay(1);
+        let latest = core.replay_tag();
+        if refused {
+            core.replay_result(ReplayKind::Queued, &[Step::MoveTo(Point::default())], 0);
+        } else {
+            core.injected_tag(latest);
+        }
+        assert_eq!(core.unseen_replay(), 0);
+        assert!(core.replay_waiting());
+        assert!(
+            !core.shutdown_ready(Duration::ZERO),
+            "older batch still needs its callbacks"
+        );
+        assert!(!core.shutdown_ready(
+            shutdown::REPLAY_WAIT
+                .checked_sub(Duration::from_millis(1))
+                .unwrap()
+        ));
+        assert!(
+            core.shutdown_ready(shutdown::REPLAY_WAIT),
+            "the cap belongs to the stop, not the latest batch"
+        );
+        core.injected_tag(old);
+        assert!(!core.shutdown_ready(Duration::ZERO));
+        core.injected_tag(old);
+        assert!(core.shutdown_ready(Duration::ZERO));
+    }
+}
