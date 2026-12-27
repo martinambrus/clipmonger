@@ -6,7 +6,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::any::Any;
-use std::sync::mpsc::{Receiver, Sender};
+use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -144,20 +144,46 @@ struct ReplayWarnings {
 impl ReplayWarnings {
     fn record(&mut self, count: usize, now: Instant) -> Option<usize> {
         self.pending = self.pending.saturating_add(count);
+        self.flush(now, false)
+    }
+
+    fn flush(&mut self, now: Instant, finishing: bool) -> Option<usize> {
         if self.pending == 0
-            || self
-                .last
-                .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(60))
+            || (!finishing
+                && self.last.is_some_and(|last| {
+                    now.saturating_duration_since(last) < Duration::from_secs(60)
+                }))
         {
             return None;
         }
         self.last = Some(now);
         Some(std::mem::take(&mut self.pending))
     }
+
+    /// Wake when suppressed counts become due even if input stays quiet.
+    fn receive(&mut self, inbox: &Receiver<Message>) -> Result<Message, RecvError> {
+        loop {
+            let now = Instant::now();
+            if let Some(count) = self.flush(now, false) {
+                warn_count("right_hold.replay_unseen", count);
+            }
+            if self.pending == 0 {
+                return inbox.recv();
+            }
+            let elapsed = self
+                .last
+                .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+            let wait = Duration::from_secs(60).saturating_sub(elapsed);
+            match inbox.recv_timeout(wait) {
+                Ok(message) => return Ok(message),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(RecvError),
+            }
+        }
+    }
 }
 
-/// Until told to stop. The thread only waits for messages: no timer, no
-/// wake-ups.
+/// Until told to stop, with a timed wake only while a warning count is pending.
 fn run(
     inbox: &Receiver<Message>,
     events: &Sender<Message>,
@@ -169,8 +195,19 @@ fn run(
     let mut settings = Settings::default();
     let mut replay_warnings = ReplayWarnings::default();
     let mut hook: Option<Guard> = None;
-    while let Ok(message) = inbox.recv() {
+    let mut stopping = false;
+    loop {
+        let message = if stopping {
+            let Ok(message) = inbox.try_recv() else { break };
+            message
+        } else {
+            let Ok(message) = replay_warnings.receive(inbox) else {
+                break;
+            };
+            message
+        };
         match message {
+            Message::Settings(_) if stopping => {}
             Message::Settings(next) => {
                 // Every config change arrives here. A refused hook is not
                 // tried again until one of these settings changes.
@@ -200,7 +237,7 @@ fn run(
                     .window
                     .filter(|&window| front(window) == Fronted::Refused);
                 let Some(state) = state.upgrade() else {
-                    return;
+                    break;
                 };
                 fire(&state, (held.x, held.y), refused);
             }
@@ -219,8 +256,16 @@ fn run(
             Message::Hook(Event::Failed { operation, class }) => {
                 warn("right_hold.failed", operation, class);
             }
-            Message::Stop => return,
+            Message::Stop => {
+                // Hook removal can send its final receipt counts. Drain those
+                // queued diagnostics before flushing the minute's remainder.
+                hook = None;
+                stopping = true;
+            }
         }
+    }
+    if let Some(count) = replay_warnings.flush(Instant::now(), true) {
+        warn_count("right_hold.replay_unseen", count);
     }
 }
 
@@ -275,7 +320,15 @@ mod tests {
             &inbox,
             &events,
             &Weak::new(),
-            Box::new(|_, _| Ok(Box::new(()))),
+            Box::new(|_, report| {
+                struct FinalReceipts(Box<dyn Fn(Event) + Send>);
+                impl Drop for FinalReceipts {
+                    fn drop(&mut self) {
+                        (self.0)(Event::ReplayUnseen { count: 11 });
+                    }
+                }
+                Ok(Box::new(FinalReceipts(report)))
+            }),
             Box::new(|_| panic!("no window requested")),
             |_, _, _| panic!("no popup requested"),
         );
@@ -288,7 +341,25 @@ mod tests {
             .iter()
             .filter(|record| record["event"] == name)
             .collect();
-        assert_eq!(matching.len(), 1, "missing/duplicate warning: {records:?}");
+        let expected_counts = if name == "right_hold.replay_unseen" {
+            vec![count, 55]
+        } else {
+            vec![count]
+        };
+        assert_eq!(
+            matching.len(),
+            expected_counts.len(),
+            "missing/duplicate warning: {records:?}"
+        );
+        for (record, expected) in matching.iter().zip(expected_counts) {
+            assert_eq!(record["count"], expected.to_string());
+            assert_eq!(record["sev"], "warn");
+            assert_eq!(
+                record.as_object().unwrap().len(),
+                4,
+                "count-only diagnostic: {record}"
+            );
+        }
         let record = matching[0];
         assert_eq!(record["sev"], "warn");
         assert_eq!(record["count"], count.to_string());
@@ -351,8 +422,11 @@ mod tests {
         }
         assert_eq!(warnings.record(1, now + Duration::from_secs(60)), Some(16));
         assert_eq!(warnings.record(4, now + Duration::from_secs(119)), None);
-        assert_eq!(warnings.record(0, now + Duration::from_secs(120)), Some(4));
-        assert_eq!(warnings.record(0, now + Duration::from_secs(180)), None);
+        assert_eq!(
+            warnings.flush(now + Duration::from_secs(120), false),
+            Some(4)
+        );
+        assert_eq!(warnings.flush(now + Duration::from_secs(180), false), None);
         assert_eq!(warnings.record(1, now + Duration::from_secs(180)), Some(1));
     }
 
@@ -367,5 +441,72 @@ mod tests {
             warnings.record(1, now + Duration::from_secs(60)),
             Some(usize::MAX)
         );
+    }
+
+    #[test]
+    fn suppressed_replay_count_is_written_without_a_new_loss() {
+        use clipmonger_core::runtime_log::{self, Role};
+        let test = concat!(
+            module_path!(),
+            "::suppressed_replay_count_is_written_without_a_new_loss"
+        );
+        if !crate::office_split_tests::runtime_log_child(test) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("right-hold-flush-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        runtime_log::init_global(&dir, Role::Daemon).unwrap();
+        for (index, timer) in [true, false].into_iter().enumerate() {
+            let now = Instant::now();
+            let mut warnings = ReplayWarnings::default();
+            assert_eq!(warnings.record(1, now), Some(1));
+            assert_eq!(warnings.record(7, now), None);
+            warnings.last = Some(
+                now - Duration::from_secs(60)
+                    + if timer {
+                        Duration::from_millis(10)
+                    } else {
+                        Duration::ZERO
+                    },
+            );
+            let (events, inbox) = std::sync::mpsc::channel();
+            if timer {
+                let worker = std::thread::spawn(move || warnings.receive(&inbox));
+                // No message is sent until the timeout has written the count.
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut logged = false;
+                while Instant::now() < deadline {
+                    if runtime_log::global_tail(&dir, Role::Daemon, 100)
+                        .unwrap()
+                        .len()
+                        == index + 1
+                    {
+                        logged = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                events.send(Message::Stop).unwrap();
+                assert!(matches!(worker.join().unwrap().unwrap(), Message::Stop));
+                assert!(
+                    logged,
+                    "the minute's trailing count must be logged without a new event"
+                );
+            } else {
+                events.send(Message::Settings(Settings::default())).unwrap();
+                assert!(matches!(
+                    warnings.receive(&inbox).unwrap(),
+                    Message::Settings(_)
+                ));
+            }
+            let records = runtime_log::global_tail(&dir, Role::Daemon, 100).unwrap();
+            assert_eq!(records.len(), index + 1);
+            let record: serde_json::Value = serde_json::from_str(&records[index]).unwrap();
+            assert_eq!(record["event"], "right_hold.replay_unseen");
+            assert_eq!(record["count"], "7");
+            assert_eq!(record["sev"], "warn");
+            assert_eq!(record.as_object().unwrap().len(), 4);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
